@@ -1,0 +1,55 @@
+# --- Next.js Build & Cache ---
+.next/
+out/
+build/
+.vercel/
+*.tsbuildinfo
+next-env.d.ts
+
+# --- Dependencies (Selective) ---
+node_modules/
+# Note: In 2026, keep node_modules/next/dist/docs/ available 
+# if you want Claude to read version-specific Next.js docs.
+# !node_modules/next/dist/docs/
+
+# --- Python Backend ---
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+ENV/
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
+
+# --- Environment & Secrets ---
+.env*
+!.env.example
+*.secret
+secrets.json
+
+# --- Large Assets & Media ---
+public/
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.svg
+*.ico
+*.pdf
+
+# --- Logs & Performance ---
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+
+# --- Lock Files (Context Noise) ---
+package-lock.json
+yarn.lock
+pnpm-lock.yaml
+poetry.lock

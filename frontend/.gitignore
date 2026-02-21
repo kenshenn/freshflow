@@ -1,0 +1,49 @@
+# --- Dependencies ---
+/node_modules
+/.pnp
+.pnp.js
+
+# --- Next.js Build & Production ---
+/.next/
+/out/
+/build
+*.tsbuildinfo
+next-env.d.ts
+
+# --- Environment Variables & Secrets (CRITICAL) ---
+.env
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+*.secret
+secrets.json
+
+# --- Supabase Specific ---
+# Ignore local Supabase DB data if you use the Supabase CLI
+/supabase/.temp
+/supabase/migrations/.empty
+
+# --- Testing & Coverage ---
+/coverage
+/.nyc_output
+
+# --- Debug & Logs ---
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+
+# --- IDEs & OS Files ---
+.vscode/
+.idea/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+.DS_Store
+Thumbs.db
+
+# --- Vercel ---
+.vercel

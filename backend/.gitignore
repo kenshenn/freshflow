@@ -1,0 +1,50 @@
+# --- Python Bytecode & Cache ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# --- Virtual Environments (Essential) ---
+.venv/
+venv/
+ENV/
+env/
+# If you use the Supabase CLI/Docker, ignore these local environment folders
+.supabase/
+
+# --- Environment Variables & Secrets ---
+.env
+.env.local
+.env.*
+!.env.example
+*.secret
+secrets.json
+
+# --- Distribution / Packaging ---
+dist/
+build/
+*.egg-info/
+*.egg
+/site
+.installed.cfg
+MANIFEST
+
+# --- Database (Local Development) ---
+*.sqlite
+*.sqlite3
+*.db
+dump.rdb
+
+# --- Logs ---
+*.log
+pip-log.txt
+pip-delete-this-directory.txt
+
+# --- IDEs & OS Files ---
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
