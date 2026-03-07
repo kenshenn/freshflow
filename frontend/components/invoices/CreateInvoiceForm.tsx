@@ -12,7 +12,7 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import { useRouter } from 'next/navigation'
 import { toast } from 'sonner'
-import { Plus, Trash2, Send, Save, AlertCircle, CheckCircle2, Loader2 } from 'lucide-react'
+import { Plus, Trash2, Send, Save, AlertCircle, AlertTriangle, CheckCircle2, Loader2, Wand2 } from 'lucide-react'
 
 import { createClient } from '@/lib/supabase/client'
 import { buildLHDNPayload, validateLHDNPayload } from '@/lib/lhdn/builder'
@@ -37,6 +37,7 @@ const lineSchema = z.object({
   unit_of_measure:  z.enum(['KG', 'UNIT', 'CRATE', 'BOX', 'BUNDLE']),
   weight_kg:        z.coerce.number().min(0).optional(),
   unit_price:       z.coerce.number().positive('Must be > 0'),
+  discount_pct:     z.coerce.number().min(0).max(100).default(0),
   sst_applicable:   z.boolean(),
   sst_rate:         z.coerce.number().min(0).max(100),
   msic_code:        z.string().length(5).default('46310'),
@@ -58,40 +59,47 @@ type InvoiceFormValues = z.infer<typeof invoiceSchema>
 // ─────────────────────────────────────────────────────────────────
 
 interface LineCalculation {
-  subtotal:   number
-  sstAmount:  number
-  lineTotal:  number
+  gross:         number
+  discountAmount: number
+  subtotal:      number
+  sstAmount:     number
+  lineTotal:     number
 }
 
 interface InvoiceTotals {
-  subtotal:      number
-  totalExclTax:  number
-  taxAmount:     number
-  totalInclTax:  number
+  subtotal:       number
+  totalDiscount:  number
+  totalExclTax:   number
+  taxAmount:      number
+  totalInclTax:   number
 }
 
 // ─────────────────────────────────────────────────────────────────
 // Helpers
 // ─────────────────────────────────────────────────────────────────
 
-function calcLine(qty: number, unitPrice: number, sstApplicable: boolean, sstRate: number): LineCalculation {
-  const subtotal  = parseFloat((qty * unitPrice).toFixed(2))
-  const sstAmount = sstApplicable ? parseFloat((subtotal * sstRate / 100).toFixed(2)) : 0
-  return { subtotal, sstAmount, lineTotal: subtotal + sstAmount }
+function calcLine(qty: number, unitPrice: number, sstApplicable: boolean, sstRate: number, discountPct = 0): LineCalculation {
+  const gross          = parseFloat((qty * unitPrice).toFixed(2))
+  const discountAmount = parseFloat((gross * discountPct / 100).toFixed(2))
+  const subtotal       = parseFloat((gross - discountAmount).toFixed(2))
+  const sstAmount      = sstApplicable ? parseFloat((subtotal * sstRate / 100).toFixed(2)) : 0
+  return { gross, discountAmount, subtotal, sstAmount, lineTotal: subtotal + sstAmount }
 }
 
 function calcTotals(lines: InvoiceFormValues['lines']): InvoiceTotals {
-  let subtotal = 0, taxAmount = 0
+  let subtotal = 0, totalDiscount = 0, taxAmount = 0
   lines.forEach(l => {
-    const c = calcLine(l.quantity, l.unit_price, l.sst_applicable, l.sst_rate)
-    subtotal  += c.subtotal
-    taxAmount += c.sstAmount
+    const c = calcLine(l.quantity, l.unit_price, l.sst_applicable, l.sst_rate, l.discount_pct ?? 0)
+    subtotal      += c.subtotal
+    totalDiscount += c.discountAmount
+    taxAmount     += c.sstAmount
   })
   return {
-    subtotal:     parseFloat(subtotal.toFixed(2)),
-    totalExclTax: parseFloat(subtotal.toFixed(2)),
-    taxAmount:    parseFloat(taxAmount.toFixed(2)),
-    totalInclTax: parseFloat((subtotal + taxAmount).toFixed(2)),
+    subtotal:      parseFloat(subtotal.toFixed(2)),
+    totalDiscount: parseFloat(totalDiscount.toFixed(2)),
+    totalExclTax:  parseFloat(subtotal.toFixed(2)),
+    taxAmount:     parseFloat(taxAmount.toFixed(2)),
+    totalInclTax:  parseFloat((subtotal + taxAmount).toFixed(2)),
   }
 }
 
@@ -104,9 +112,12 @@ interface CreateInvoiceFormProps {
   initialData?: Partial<InvoiceFormValues>
   /** Called after successful save */
   onSaved?: (invoiceId: string) => void
+  /** Pre-fill first line item with a product (from quick-sell shortcut) */
+  prefillProductId?: string
+  prefillBatchId?:   string
 }
 
-export default function CreateInvoiceForm({ initialData, onSaved }: CreateInvoiceFormProps) {
+export default function CreateInvoiceForm({ initialData, onSaved, prefillProductId, prefillBatchId }: CreateInvoiceFormProps) {
   const router   = useRouter()
   const supabase = createClient()
 
@@ -116,10 +127,12 @@ export default function CreateInvoiceForm({ initialData, onSaved }: CreateInvoic
   const [fefoStock, setFefoStock]   = useState<FEFOStockRow[]>([])
 
   // ── UI state ─────────────────────────────────────────────────
-  const [isSaving,     setIsSaving]     = useState(false)
-  const [lhdnStatus,   setLhdnStatus]   = useState<string>('draft')
-  const [savedId,      setSavedId]      = useState<string | null>(null)
-  const [lhdnErrors,   setLhdnErrors]   = useState<string[]>([])
+  const [isSaving,         setIsSaving]         = useState(false)
+  const [lhdnStatus,       setLhdnStatus]       = useState<string>('draft')
+  const [savedId,          setSavedId]          = useState<string | null>(null)
+  const [lhdnErrors,       setLhdnErrors]       = useState<string[]>([])
+  const [priceSuggestions, setPriceSuggestions] = useState<Record<number, { suggested_price: number; reasoning: string; confidence: string }>>({})
+  const [fetchingPrice,    setFetchingPrice]    = useState<Record<number, boolean>>({})
 
   // ── Form ─────────────────────────────────────────────────────
   const today = new Date().toISOString().split('T')[0]
@@ -158,6 +171,17 @@ export default function CreateInvoiceForm({ initialData, onSaved }: CreateInvoic
     loadData()
   }, [])   // eslint-disable-line react-hooks/exhaustive-deps
 
+  // ── QW-A7c: Prefill first line from URL params (quick-sell shortcut) ──
+  const prefillApplied = useState(false)
+  useEffect(() => {
+    if (!prefillProductId || products.length === 0 || prefillApplied[0]) return
+    prefillApplied[1](true)
+    onProductChange(prefillProductId, 0)
+    if (prefillBatchId) {
+      setTimeout(() => form.setValue('lines.0.batch_id', prefillBatchId), 0)
+    }
+  }, [products]) // eslint-disable-line react-hooks/exhaustive-deps
+
   // ── QW-4: Auto-fill due_date from customer payment terms ─────
   const watchedInvoiceDate = form.watch('invoice_date')
   useEffect(() => {
@@ -193,6 +217,34 @@ export default function CreateInvoiceForm({ initialData, onSaved }: CreateInvoic
     return () => document.removeEventListener('keydown', handleKeyDown)
   }, [append])
 
+  // ── Load from template if stored in sessionStorage ───────────
+  useEffect(() => {
+    const raw = sessionStorage.getItem('invoiceTemplate')
+    if (!raw) return
+    sessionStorage.removeItem('invoiceTemplate')
+    try {
+      const data = JSON.parse(raw)
+      if (data.customer_id) form.setValue('customer_id', data.customer_id)
+      if (data.notes)       form.setValue('notes', data.notes)
+      if (data.lines?.length) {
+        form.setValue('lines', data.lines.map((l: any) => ({
+          product_id:          l.product_id ?? '',
+          batch_id:            undefined,
+          description:         l.description ?? '',
+          quantity:            Number(l.quantity ?? 1),
+          unit_of_measure:     l.unit_of_measure ?? 'KG',
+          weight_kg:           undefined,
+          unit_price:          Number(l.unit_price ?? 0),
+          discount_pct:        Number(l.discount_pct ?? 0),
+          sst_applicable:      l.sst_applicable ?? false,
+          sst_rate:            Number(l.sst_rate ?? 0),
+          msic_code:           l.msic_code ?? '46310',
+          classification_code: l.classification_code ?? '004',
+        })))
+      }
+    } catch { /* ignore parse errors */ }
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
   // ── Auto-fill product fields when product changes ─────────────
   function onProductChange(productId: string, lineIndex: number) {
     const product = products.find(p => p.id === productId)
@@ -207,6 +259,32 @@ export default function CreateInvoiceForm({ initialData, onSaved }: CreateInvoic
     const batches = batchesForProduct(productId)
     if (batches.length > 0) {
       form.setValue(`lines.${lineIndex}.batch_id`, batches[0].batch_id)
+      // MF-2: auto-suggest 10% discount for critical freshness
+      if (batches[0].freshness_status === 'critical') {
+        form.setValue(`lines.${lineIndex}.discount_pct`, 10)
+      }
+    }
+  }
+
+  // ── MF-3: Fetch AI price suggestion ──────────────────────────
+  async function fetchPriceSuggestion(index: number) {
+    const line = form.getValues(`lines.${index}`)
+    if (!line.product_id) { return }
+    setFetchingPrice(prev => ({ ...prev, [index]: true }))
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/ai/suggest-price`, {
+        method:  'POST',
+        headers: await getAuthHeaders(),
+        body:    JSON.stringify({ product_id: line.product_id, batch_id: line.batch_id || null }),
+      })
+      if (res.ok) {
+        const suggestion = await res.json()
+        setPriceSuggestions(prev => ({ ...prev, [index]: suggestion }))
+      }
+    } catch {
+      // silently fail — non-blocking
+    } finally {
+      setFetchingPrice(prev => ({ ...prev, [index]: false }))
     }
   }
 
@@ -218,7 +296,7 @@ export default function CreateInvoiceForm({ initialData, onSaved }: CreateInvoic
       const t = calcTotals(values.lines)
 
       const lines = values.lines.map((l, i) => {
-        const c = calcLine(l.quantity, l.unit_price, l.sst_applicable, l.sst_rate)
+        const c = calcLine(l.quantity, l.unit_price, l.sst_applicable, l.sst_rate, l.discount_pct ?? 0)
         return {
           product_id:           l.product_id,
           batch_id:             l.batch_id || null,
@@ -227,6 +305,8 @@ export default function CreateInvoiceForm({ initialData, onSaved }: CreateInvoic
           unit_of_measure:      l.unit_of_measure,
           weight_kg:            l.weight_kg || null,
           unit_price:           l.unit_price,
+          discount_pct:         l.discount_pct ?? 0,
+          discount_amount:      c.discountAmount,
           subtotal:             c.subtotal,
           sst_applicable:       l.sst_applicable,
           sst_rate:             l.sst_rate,
@@ -315,7 +395,11 @@ export default function CreateInvoiceForm({ initialData, onSaved }: CreateInvoic
               name="customer_id"
               render={({ field, fieldState }) => (
                 <>
-                  <select {...field} className="input-field">
+                  <select
+                    {...field}
+                    className="input-field"
+                    aria-describedby={fieldState.error ? 'err-customer-id' : undefined}
+                  >
                     <option value="">— Select customer —</option>
                     {customers.map(c => (
                       <option key={c.id} value={c.id}>
@@ -324,7 +408,7 @@ export default function CreateInvoiceForm({ initialData, onSaved }: CreateInvoic
                     ))}
                   </select>
                   {fieldState.error && (
-                    <p className="text-xs text-red-500 mt-1">{fieldState.error.message}</p>
+                    <p id="err-customer-id" className="text-xs text-red-500 mt-1">{fieldState.error.message}</p>
                   )}
                 </>
               )}
@@ -338,6 +422,23 @@ export default function CreateInvoiceForm({ initialData, onSaved }: CreateInvoic
                   Customer has no TIN number — LHDN submission will fail. Update customer record first.
                 </div>
               ) : null
+            })()}
+
+            {/* QW-A6: Credit limit warning */}
+            {watchedCustomer && (() => {
+              const cust  = customers.find(c => c.id === watchedCustomer)
+              const limit = Number(cust?.credit_limit ?? 0)
+              if (!cust || limit <= 0) return null
+              if (totals.totalInclTax <= limit) return null
+              return (
+                <div className="flex items-start gap-2 mt-2 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+                  <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0" />
+                  <span>
+                    This invoice ({formatCurrency(totals.totalInclTax)}) exceeds the customer&apos;s
+                    credit limit of <strong>{formatCurrency(limit)}</strong>.
+                  </span>
+                </div>
+              )
             })()}
           </div>
 
@@ -385,6 +486,7 @@ export default function CreateInvoiceForm({ initialData, onSaved }: CreateInvoic
 
         <div className="overflow-x-auto">
           <table className="min-w-full">
+            <caption className="sr-only">Invoice line items</caption>
             <thead className="bg-gray-50 text-xs text-gray-500 uppercase tracking-wider">
               <tr>
                 <th className="px-4 py-3 text-left w-48">Product *</th>
@@ -393,6 +495,7 @@ export default function CreateInvoiceForm({ initialData, onSaved }: CreateInvoic
                 <th className="px-4 py-3 text-right w-24">Qty</th>
                 <th className="px-4 py-3 text-left w-24">UoM</th>
                 <th className="px-4 py-3 text-right w-28">Unit Price</th>
+                <th className="px-4 py-3 text-right w-20">Disc %</th>
                 <th className="px-4 py-3 text-center w-20">SST</th>
                 <th className="px-4 py-3 text-right w-24">SST %</th>
                 <th className="px-4 py-3 text-right w-28">Line Total</th>
@@ -403,7 +506,7 @@ export default function CreateInvoiceForm({ initialData, onSaved }: CreateInvoic
               {fields.map((field, index) => {
                 const line = watchedLines?.[index]
                 const calc = line
-                  ? calcLine(line.quantity, line.unit_price, line.sst_applicable, line.sst_rate)
+                  ? calcLine(line.quantity, line.unit_price, line.sst_applicable, line.sst_rate, line.discount_pct ?? 0)
                   : null
                 const batches = line?.product_id ? batchesForProduct(line.product_id) : []
 
@@ -419,20 +522,31 @@ export default function CreateInvoiceForm({ initialData, onSaved }: CreateInvoic
                             <select
                               {...f}
                               className="input-field text-xs"
+                              aria-describedby={fieldState.error ? `err-product-${index}` : undefined}
                               onChange={e => {
                                 f.onChange(e)
                                 onProductChange(e.target.value, index)
                               }}
                             >
                               <option value="">Select…</option>
-                              {products.map(p => (
-                                <option key={p.id} value={p.id}>
-                                  {p.sku} – {p.name}
-                                </option>
-                              ))}
+                              {(() => {
+                                const groups = new Map<string, typeof products>()
+                                for (const p of products) {
+                                  const key = p.category ?? ''
+                                  if (!groups.has(key)) groups.set(key, [])
+                                  groups.get(key)!.push(p)
+                                }
+                                return Array.from(groups.entries()).map(([cat, prods]) => (
+                                  <optgroup key={cat} label={cat || 'Uncategorized'}>
+                                    {prods.map(p => (
+                                      <option key={p.id} value={p.id}>{p.sku} – {p.name}</option>
+                                    ))}
+                                  </optgroup>
+                                ))
+                              })()}
                             </select>
                             {fieldState.error && (
-                              <p className="text-xs text-red-500 mt-0.5">{fieldState.error.message}</p>
+                              <p id={`err-product-${index}`} className="text-xs text-red-500 mt-0.5">{fieldState.error.message}</p>
                             )}
                           </>
                         )}
@@ -476,6 +590,7 @@ export default function CreateInvoiceForm({ initialData, onSaved }: CreateInvoic
                     <td className="px-4 py-3">
                       <input
                         type="number"
+                        inputMode="decimal"
                         step="0.001"
                         min="0"
                         {...form.register(`lines.${index}.quantity`)}
@@ -510,14 +625,58 @@ export default function CreateInvoiceForm({ initialData, onSaved }: CreateInvoic
                       </select>
                     </td>
 
-                    {/* Unit Price */}
+                    {/* Unit Price + AI suggestion */}
+                    <td className="px-4 py-3">
+                      <div className="relative">
+                        <input
+                          type="number"
+                          inputMode="decimal"
+                          step="0.0001"
+                          min="0"
+                          {...form.register(`lines.${index}.unit_price`)}
+                          className="input-field text-xs text-right pr-7"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => fetchPriceSuggestion(index)}
+                          disabled={!line?.product_id || fetchingPrice[index]}
+                          className="absolute right-1.5 top-1/2 -translate-y-1/2 text-gray-300 hover:text-brand-500 disabled:opacity-30 transition-colors"
+                          title="AI price suggestion"
+                          aria-label="Get AI price suggestion"
+                        >
+                          {fetchingPrice[index]
+                            ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            : <Wand2 className="h-3.5 w-3.5" />}
+                        </button>
+                      </div>
+                      {priceSuggestions[index] && (
+                        <div className="mt-1 rounded-lg bg-brand-50 border border-brand-100 p-2 text-xs">
+                          <p className="text-brand-700">{priceSuggestions[index].reasoning}</p>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              form.setValue(`lines.${index}.unit_price`, priceSuggestions[index].suggested_price)
+                              setPriceSuggestions(prev => { const n = { ...prev }; delete n[index]; return n })
+                            }}
+                            className="mt-1 text-brand-600 font-medium hover:underline"
+                          >
+                            Apply RM {priceSuggestions[index].suggested_price.toFixed(2)}
+                          </button>
+                        </div>
+                      )}
+                    </td>
+
+                    {/* Disc % */}
                     <td className="px-4 py-3">
                       <input
                         type="number"
-                        step="0.0001"
+                        inputMode="decimal"
+                        step="0.1"
                         min="0"
-                        {...form.register(`lines.${index}.unit_price`)}
+                        max="100"
+                        {...form.register(`lines.${index}.discount_pct`)}
                         className="input-field text-xs text-right"
+                        placeholder="0"
                       />
                     </td>
 
@@ -534,6 +693,7 @@ export default function CreateInvoiceForm({ initialData, onSaved }: CreateInvoic
                     <td className="px-4 py-3">
                       <input
                         type="number"
+                        inputMode="decimal"
                         step="0.01"
                         min="0"
                         max="100"
@@ -575,6 +735,16 @@ export default function CreateInvoiceForm({ initialData, onSaved }: CreateInvoic
         {/* Totals summary */}
         <div className="border-t border-gray-200 px-6 py-4">
           <div className="ml-auto max-w-sm space-y-2 text-sm">
+            <div className="flex justify-between text-gray-600">
+              <span>Gross (before discount)</span>
+              <span className="tabular-nums">{formatCurrency(totals.subtotal + totals.totalDiscount)}</span>
+            </div>
+            {totals.totalDiscount > 0 && (
+              <div className="flex justify-between text-green-700">
+                <span>Discount</span>
+                <span className="tabular-nums">−{formatCurrency(totals.totalDiscount)}</span>
+              </div>
+            )}
             <div className="flex justify-between text-gray-600">
               <span>Subtotal (excl. SST)</span>
               <span className="tabular-nums">{formatCurrency(totals.subtotal)}</span>
