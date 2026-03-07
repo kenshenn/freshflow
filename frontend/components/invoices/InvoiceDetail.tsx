@@ -8,7 +8,6 @@ import {
   ArrowLeft,
   Copy,
   FileDown,
-  Printer,
   ReceiptText,
   User,
   CalendarDays,
@@ -280,15 +279,6 @@ export default function InvoiceDetail({ invoice }: Props) {
             <FileDown className="h-4 w-4" />
             Export PDF
           </button>
-          <a
-            href={`/invoices/${invoice.id}/print`}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="btn-secondary flex items-center gap-2"
-          >
-            <Printer className="h-4 w-4" />
-            Print
-          </a>
           {invoice.customer?.phone && (
             <button
               type="button"
