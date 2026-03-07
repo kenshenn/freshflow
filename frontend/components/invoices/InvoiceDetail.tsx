@@ -6,6 +6,7 @@ import Link from 'next/link'
 import QRCode from 'react-qr-code'
 import {
   ArrowLeft,
+  Bookmark,
   Copy,
   FileDown,
   ReceiptText,
@@ -202,6 +203,35 @@ export default function InvoiceDetail({ invoice }: Props) {
     }
   }
 
+  async function handleSaveTemplate() {
+    const name = window.prompt('Template name:')
+    if (!name?.trim()) return
+    const res = await fetch(`${BACKEND_URL}/api/invoice-templates/`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(await getAuthHeaders()) },
+      body: JSON.stringify({
+        name: name.trim(),
+        customer_id:   invoice.customer_id,
+        currency_code: invoice.currency_code ?? 'MYR',
+        notes:         invoice.notes,
+        line_items: (invoice.line_items ?? []).map((l: any) => ({
+          product_id:          l.product_id ?? '',
+          description:         l.description ?? '',
+          quantity:            Number(l.quantity) ?? 1,
+          unit_of_measure:     l.unit_of_measure ?? 'KG',
+          unit_price:          Number(l.unit_price) ?? 0,
+          discount_pct:        Number(l.discount_pct) ?? 0,
+          sst_applicable:      l.sst_applicable ?? false,
+          sst_rate:            Number(l.sst_rate) ?? 0,
+          msic_code:           l.msic_code ?? '',
+          classification_code: l.classification_code ?? '',
+        })),
+      }),
+    })
+    if (res.ok) toast.success('Template saved')
+    else toast.error('Failed to save template')
+  }
+
   async function handleSendWhatsApp() {
     setSendingWA(true)
     try {
@@ -270,6 +300,10 @@ export default function InvoiceDetail({ invoice }: Props) {
           >
             <Copy className="h-4 w-4" />
             Duplicate
+          </button>
+          <button onClick={handleSaveTemplate} className="btn-secondary flex items-center gap-2">
+            <Bookmark className="h-4 w-4" />
+            Save as Template
           </button>
           <button
             type="button"
