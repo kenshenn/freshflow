@@ -11,7 +11,7 @@ import uuid
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.routers import invoices, batches, lhdn, ai_insights, stores, organizations, payments, margins, purchase_orders, credit_notes, product_categories, delivery_notes, notifications, warehouses, whatsapp, portal, price_history as price_history_router, invoice_templates
+from app.routers import invoices, batches, lhdn, ai_insights, stores, organizations, payments, margins, purchase_orders, credit_notes, product_categories, delivery_notes, notifications, warehouses, whatsapp, portal, price_history as price_history_router, invoice_templates, supplier_payments
 
 logger = logging.getLogger("freshflow")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -62,6 +62,7 @@ app.include_router(whatsapp.router,            prefix="/api/whatsapp",          
 app.include_router(portal.router,              prefix="/api",                       tags=["Portal"])
 app.include_router(price_history_router.router,  prefix="/api/price-history",          tags=["Price History"])
 app.include_router(invoice_templates.router,     prefix="/api/invoice-templates",      tags=["Invoice Templates"])
+app.include_router(supplier_payments.router,     prefix="/api/supplier-payments",      tags=["Supplier Payments"])
 
 
 @app.get("/health")
