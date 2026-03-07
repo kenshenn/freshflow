@@ -1,11 +1,14 @@
 'use client'
 
-import { useState, useMemo } from 'react'
+import { useState, useMemo, useEffect } from 'react'
 import { toast } from 'sonner'
-import { Package2, Plus, Pencil, X, Check, Search, Loader2, ToggleLeft, ToggleRight } from 'lucide-react'
+import { Package2, Plus, Pencil, X, Check, Search, Loader2, ToggleLeft, ToggleRight, Tag } from 'lucide-react'
+import Link from 'next/link'
 import { createClient } from '@/lib/supabase/client'
-import { cn, formatCurrency } from '@/lib/utils'
-import type { Product, UnitOfMeasure } from '@/types/database'
+import { cn, formatCurrency, formatDate } from '@/lib/utils'
+import { BACKEND_URL, getAuthHeaders } from '@/lib/api'
+import type { Product, ProductCategory, UnitOfMeasure } from '@/types/database'
+import PaginationBar from '@/components/ui/PaginationBar'
 
 // ── Constants ──────────────────────────────────────────────────────────────
 
@@ -16,7 +19,7 @@ type ProductForm = {
   sku:               string
   name:              string
   name_bm:           string
-  category:          string
+  category_id:       string
   msic_code:         string
   unit_of_measure:   UnitOfMeasure
   is_sold_by_weight: boolean
@@ -29,33 +32,62 @@ type ProductForm = {
 }
 
 const BLANK_FORM: ProductForm = {
-  sku: '', name: '', name_bm: '', category: '', msic_code: MSIC_DEFAULT,
+  sku: '', name: '', name_bm: '', category_id: '', msic_code: MSIC_DEFAULT,
   unit_of_measure: 'KG', is_sold_by_weight: false,
   standard_price: '', retail_price: '', sst_applicable: false, sst_rate: '0',
   shelf_life_days: '', min_stock_alert: '0',
 }
 
+function colorClass(color: string) {
+  const map: Record<string, string> = {
+    gray:   'bg-gray-100   text-gray-700',
+    blue:   'bg-blue-100   text-blue-700',
+    green:  'bg-green-100  text-green-700',
+    amber:  'bg-amber-100  text-amber-700',
+    red:    'bg-red-100    text-red-700',
+    purple: 'bg-purple-100 text-purple-700',
+    orange: 'bg-orange-100 text-orange-700',
+  }
+  return map[color] ?? 'bg-gray-100 text-gray-700'
+}
+
 // ── Component ──────────────────────────────────────────────────────────────
 
-export default function ProductsPage({ initialProducts }: { initialProducts: Product[] }) {
+interface Props {
+  initialProducts:   Product[]
+  initialCategories: ProductCategory[]
+  page:     number
+  pageSize: number
+  total:    number
+}
+
+export default function ProductsPage({ initialProducts, initialCategories, page, pageSize, total }: Props) {
   const supabase = createClient()
 
-  const [products, setProducts] = useState<Product[]>(initialProducts)
-  const [search,   setSearch]   = useState('')
-  const [showForm, setShowForm] = useState(false)
-  const [editId,   setEditId]   = useState<string | null>(null)
-  const [form,     setForm]     = useState<ProductForm>(BLANK_FORM)
-  const [saving,   setSaving]   = useState(false)
+  const [products,         setProducts]         = useState<Product[]>(initialProducts)
+  const [categories,       setCategories]       = useState<ProductCategory[]>(initialCategories)
+  const [search,           setSearch]           = useState('')
+  const [filterCat,        setFilterCat]        = useState<string>('') // '' = All
+  const [showForm,         setShowForm]         = useState(false)
+  const [editId,           setEditId]           = useState<string | null>(null)
+  const [form,             setForm]             = useState<ProductForm>(BLANK_FORM)
+  const [saving,           setSaving]           = useState(false)
+  const [selectedProduct,  setSelectedProduct]  = useState<{ id: string; name: string } | null>(null)
 
   // ── Filter ────────────────────────────────────────────────────────────
   const filtered = useMemo(() => {
     const q = search.toLowerCase()
-    return products.filter(p =>
-      p.name.toLowerCase().includes(q) ||
-      p.sku.toLowerCase().includes(q) ||
-      (p.category ?? '').toLowerCase().includes(q),
-    )
-  }, [products, search])
+    return products.filter(p => {
+      const matchSearch = !q || (
+        p.name.toLowerCase().includes(q) ||
+        p.sku.toLowerCase().includes(q) ||
+        (p.category ?? '').toLowerCase().includes(q)
+      )
+      const matchCat = !filterCat
+        || (filterCat === '__none__' ? !p.category_id : p.category_id === filterCat)
+      return matchSearch && matchCat
+    })
+  }, [products, search, filterCat])
 
   // ── Form helpers ──────────────────────────────────────────────────────
   function field(k: keyof ProductForm) {
@@ -78,7 +110,7 @@ export default function ProductsPage({ initialProducts }: { initialProducts: Pro
       sku:               p.sku,
       name:              p.name,
       name_bm:           p.name_bm ?? '',
-      category:          p.category ?? '',
+      category_id:       p.category_id ?? '',
       msic_code:         p.msic_code,
       unit_of_measure:   p.unit_of_measure,
       is_sold_by_weight: p.is_sold_by_weight,
@@ -100,13 +132,16 @@ export default function ProductsPage({ initialProducts }: { initialProducts: Pro
     if (!form.name.trim()) { toast.error('Name is required'); return }
     if (!form.sku.trim())  { toast.error('SKU is required');  return }
 
+    const selectedCat = categories.find(c => c.id === form.category_id)
+
     setSaving(true)
     try {
       const payload = {
         sku:               form.sku.trim(),
         name:              form.name.trim(),
         name_bm:           form.name_bm.trim() || null,
-        category:          form.category.trim() || null,
+        category_id:       form.category_id || null,
+        category:          selectedCat?.name || null,   // denormalise for grouped selects
         msic_code:         form.msic_code || MSIC_DEFAULT,
         unit_of_measure:   form.unit_of_measure,
         is_sold_by_weight: form.is_sold_by_weight,
@@ -144,6 +179,9 @@ export default function ProductsPage({ initialProducts }: { initialProducts: Pro
     setProducts(prev => prev.map(x => x.id === p.id ? { ...x, is_active: !x.is_active } : x))
   }
 
+  // Whether any products are uncategorized (for filter tab)
+  const hasUncategorized = products.some(p => !p.category_id)
+
   // ══════════════════════════════════════════════════════════════════════
   return (
     <div className="space-y-6">
@@ -159,9 +197,14 @@ export default function ProductsPage({ initialProducts }: { initialProducts: Pro
             <p className="text-sm text-gray-500 mt-0.5">{products.length} products in catalogue</p>
           </div>
         </div>
-        <button onClick={openCreate} className="btn-primary">
-          <Plus className="h-4 w-4" /> Add Product
-        </button>
+        <div className="flex gap-2">
+          <Link href="/settings/categories" className="btn-secondary flex items-center gap-1.5 text-sm">
+            <Tag className="h-4 w-4" /> Categories
+          </Link>
+          <button onClick={openCreate} className="btn-primary">
+            <Plus className="h-4 w-4" /> Add Product
+          </button>
+        </div>
       </div>
 
       {/* ── Create / Edit form ── */}
@@ -187,7 +230,17 @@ export default function ProductsPage({ initialProducts }: { initialProducts: Pro
               </div>
               <div>
                 <label className="label">Category</label>
-                <input className="input-field" placeholder="e.g. Fruits, Vegetables" {...field('category')} />
+                <select className="input-field" value={form.category_id} onChange={e => setForm(f => ({ ...f, category_id: e.target.value }))}>
+                  <option value="">— No category —</option>
+                  {categories.map(c => (
+                    <option key={c.id} value={c.id}>{c.name}</option>
+                  ))}
+                </select>
+                {categories.length === 0 && (
+                  <p className="text-xs text-gray-400 mt-1">
+                    <Link href="/settings/categories" className="text-brand-600 hover:underline">Add categories</Link> to organise products
+                  </p>
+                )}
               </div>
               <div>
                 <label className="label">MSIC Code</label>
@@ -250,21 +303,70 @@ export default function ProductsPage({ initialProducts }: { initialProducts: Pro
         </div>
       )}
 
-      {/* ── Search ── */}
-      <div className="relative max-w-sm">
-        <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400 pointer-events-none" />
-        <input
-          className="input-field pl-9"
-          placeholder="Search by name, SKU or category…"
-          value={search}
-          onChange={e => setSearch(e.target.value)}
-        />
+      {/* ── Filters ── */}
+      <div className="flex flex-col sm:flex-row gap-3">
+        <div className="relative flex-1 max-w-sm">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400 pointer-events-none" />
+          <input
+            className="input-field pl-9"
+            placeholder="Search by name, SKU or category…"
+            value={search}
+            onChange={e => setSearch(e.target.value)}
+          />
+        </div>
+        {/* Category filter */}
+        <div className="flex flex-wrap gap-1.5">
+          <button
+            onClick={() => setFilterCat('')}
+            className={cn(
+              'px-3 py-1.5 rounded-lg text-sm font-medium border transition-colors',
+              filterCat === '' ? 'bg-brand-600 text-white border-brand-600' : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50',
+            )}
+          >
+            All
+          </button>
+          {categories.map(cat => (
+            <button
+              key={cat.id}
+              onClick={() => setFilterCat(prev => prev === cat.id ? '' : cat.id)}
+              className={cn(
+                'px-3 py-1.5 rounded-lg text-sm font-medium border transition-colors',
+                filterCat === cat.id
+                  ? 'bg-brand-600 text-white border-brand-600'
+                  : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50',
+              )}
+            >
+              {cat.name}
+            </button>
+          ))}
+          {hasUncategorized && (
+            <button
+              onClick={() => setFilterCat(prev => prev === '__none__' ? '' : '__none__')}
+              className={cn(
+                'px-3 py-1.5 rounded-lg text-sm font-medium border transition-colors',
+                filterCat === '__none__'
+                  ? 'bg-brand-600 text-white border-brand-600'
+                  : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50',
+              )}
+            >
+              Uncategorized
+            </button>
+          )}
+        </div>
       </div>
 
       {/* ── Table ── */}
+      {selectedProduct && (
+        <>
+          <div className="fixed inset-0 z-40 bg-black/30" onClick={() => setSelectedProduct(null)} />
+          <PriceHistoryPanel product={selectedProduct} onClose={() => setSelectedProduct(null)} />
+        </>
+      )}
+
       <div className="card overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
+            <caption className="sr-only">Product catalogue</caption>
             <thead>
               <tr className="border-b border-gray-100 bg-gray-50 text-xs text-gray-500 uppercase tracking-wide">
                 <th className="text-left px-5 py-3">Product</th>
@@ -282,51 +384,133 @@ export default function ProductsPage({ initialProducts }: { initialProducts: Pro
               {filtered.length === 0 ? (
                 <tr>
                   <td colSpan={9} className="text-center py-16 text-gray-400">
-                    {search ? 'No products match your search' : 'No products yet — add one above'}
+                    {search || filterCat ? 'No products match your filters' : 'No products yet — add one above'}
                   </td>
                 </tr>
-              ) : filtered.map(p => (
-                <tr key={p.id} className={cn('hover:bg-gray-50 transition-colors', !p.is_active && 'opacity-50')}>
-                  <td className="px-5 py-3.5">
-                    <p className="font-medium text-gray-900">{p.name}</p>
-                    <p className="text-xs text-gray-400 font-mono">{p.sku}{p.name_bm && ` · ${p.name_bm}`}</p>
-                  </td>
-                  <td className="px-4 py-3.5 text-gray-600">{p.category ?? '—'}</td>
-                  <td className="px-4 py-3.5">
-                    <span className="badge bg-gray-100 text-gray-600">{p.unit_of_measure}</span>
-                  </td>
-                  <td className="px-4 py-3.5 text-right tabular-nums">{formatCurrency(p.standard_price)}</td>
-                  <td className="px-4 py-3.5 text-right tabular-nums text-gray-500">
-                    {p.retail_price != null ? formatCurrency(p.retail_price) : '—'}
-                  </td>
-                  <td className="px-4 py-3.5 text-center text-xs">
-                    {p.sst_applicable
-                      ? <span className="badge bg-amber-100 text-amber-700">{p.sst_rate}%</span>
-                      : <span className="text-gray-300">—</span>
-                    }
-                  </td>
-                  <td className="px-4 py-3.5 text-center text-xs text-gray-500">
-                    {p.shelf_life_days != null ? `${p.shelf_life_days}d` : '—'}
-                  </td>
-                  <td className="px-4 py-3.5 text-center">
-                    <button onClick={() => toggleActive(p)} className="text-gray-400 hover:text-gray-700 transition-colors">
-                      {p.is_active
-                        ? <ToggleRight className="h-5 w-5 text-brand-600" />
-                        : <ToggleLeft  className="h-5 w-5" />
+              ) : filtered.map(p => {
+                const cat = categories.find(c => c.id === p.category_id)
+                return (
+                  <tr key={p.id} className={cn('hover:bg-gray-50 transition-colors cursor-pointer', !p.is_active && 'opacity-50')} onClick={() => setSelectedProduct({ id: p.id, name: p.name })}>
+                    <td className="px-5 py-3.5">
+                      <p className="font-medium text-gray-900">{p.name}</p>
+                      <p className="text-xs text-gray-400 font-mono">{p.sku}{p.name_bm && ` · ${p.name_bm}`}</p>
+                    </td>
+                    <td className="px-4 py-3.5">
+                      {cat
+                        ? <span className={cn('badge text-xs font-medium', colorClass(cat.color))}>{cat.name}</span>
+                        : <span className="text-gray-300">—</span>
                       }
-                    </button>
+                    </td>
+                    <td className="px-4 py-3.5">
+                      <span className="badge bg-gray-100 text-gray-600">{p.unit_of_measure}</span>
+                    </td>
+                    <td className="px-4 py-3.5 text-right tabular-nums">{formatCurrency(p.standard_price)}</td>
+                    <td className="px-4 py-3.5 text-right tabular-nums text-gray-500">
+                      {p.retail_price != null ? formatCurrency(p.retail_price) : '—'}
+                    </td>
+                    <td className="px-4 py-3.5 text-center text-xs">
+                      {p.sst_applicable
+                        ? <span className="badge bg-amber-100 text-amber-700">{p.sst_rate}%</span>
+                        : <span className="text-gray-300">—</span>
+                      }
+                    </td>
+                    <td className="px-4 py-3.5 text-center text-xs text-gray-500">
+                      {p.shelf_life_days != null ? `${p.shelf_life_days}d` : '—'}
+                    </td>
+                    <td className="px-4 py-3.5 text-center">
+                      <button onClick={e => { e.stopPropagation(); toggleActive(p) }} className="text-gray-400 hover:text-gray-700 transition-colors">
+                        {p.is_active
+                          ? <ToggleRight className="h-5 w-5 text-brand-600" />
+                          : <ToggleLeft  className="h-5 w-5" />
+                        }
+                      </button>
+                    </td>
+                    <td className="px-5 py-3.5 text-right">
+                      <button onClick={e => { e.stopPropagation(); openEdit(p) }}
+                        className="text-gray-400 hover:text-brand-600 transition-colors">
+                        <Pencil className="h-4 w-4" />
+                      </button>
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+        <PaginationBar page={page} pageSize={pageSize} total={total} />
+      </div>
+    </div>
+  )
+}
+
+// ── PriceHistoryPanel ──────────────────────────────────────────────────────
+
+function PriceHistoryPanel({ product, onClose }: { product: { id: string; name: string }; onClose: () => void }) {
+  const [history, setHistory] = useState<any[]>([])
+  const [avgBuy7d, setAvgBuy7d] = useState<number | null>(null)
+  const [loading, setLoading] = useState(true)
+
+  useEffect(() => {
+    async function load() {
+      const res = await fetch(
+        `${BACKEND_URL}/api/price-history?product_id=${product.id}&days=90`,
+        { headers: await getAuthHeaders() }
+      )
+      if (res.ok) {
+        const data = await res.json()
+        setHistory(data.history ?? [])
+        setAvgBuy7d(data.avg_buy_7d)
+      }
+      setLoading(false)
+    }
+    load()
+  }, [product.id])
+
+  return (
+    <div className="fixed inset-y-0 right-0 z-50 w-full max-w-md bg-white shadow-xl flex flex-col">
+      <div className="flex items-center justify-between px-6 py-4 border-b border-gray-100">
+        <div>
+          <h3 className="font-semibold text-gray-900">{product.name}</h3>
+          <p className="text-xs text-gray-400 mt-0.5">Price History — last 90 days</p>
+        </div>
+        <button onClick={onClose} className="text-gray-400 hover:text-gray-600">
+          <X className="h-5 w-5" />
+        </button>
+      </div>
+      {avgBuy7d !== null && (
+        <div className="px-6 py-3 bg-blue-50 border-b border-blue-100">
+          <p className="text-xs text-blue-700">7-day avg buy price: <span className="font-semibold font-mono">{formatCurrency(avgBuy7d)}</span></p>
+        </div>
+      )}
+      <div className="flex-1 overflow-y-auto px-6 py-4">
+        {loading ? (
+          <p className="text-sm text-gray-400">Loading…</p>
+        ) : history.length === 0 ? (
+          <p className="text-sm text-gray-400">No price history yet.</p>
+        ) : (
+          <table className="min-w-full text-sm">
+            <thead>
+              <tr className="text-left text-xs font-semibold text-gray-500 border-b">
+                <th className="py-2 pr-3">Date</th>
+                <th className="py-2 pr-3">Type</th>
+                <th className="py-2 text-right">Price</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {history.slice(-30).reverse().map((h: any) => (
+                <tr key={h.id}>
+                  <td className="py-2 pr-3 text-gray-500">{formatDate(h.recorded_at.slice(0, 10))}</td>
+                  <td className="py-2 pr-3">
+                    <span className={h.price_type === 'buy' ? 'text-blue-600 font-medium' : 'text-green-600 font-medium'}>
+                      {h.price_type === 'buy' ? 'Buy' : 'Sell'}
+                    </span>
                   </td>
-                  <td className="px-5 py-3.5 text-right">
-                    <button onClick={() => openEdit(p)}
-                      className="text-gray-400 hover:text-brand-600 transition-colors">
-                      <Pencil className="h-4 w-4" />
-                    </button>
-                  </td>
+                  <td className="py-2 text-right font-mono tabular-nums">{formatCurrency(h.price)}</td>
                 </tr>
               ))}
             </tbody>
           </table>
-        </div>
+        )}
       </div>
     </div>
   )
