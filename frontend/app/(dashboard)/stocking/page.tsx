@@ -1,12 +1,14 @@
 'use client'
 
 import { useState, useEffect } from 'react'
+import { useSearchParams } from 'next/navigation'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import { toast } from 'sonner'
 import { Loader2, Save, Boxes, Wand2, Package, RefreshCw } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
+import { getAuthHeaders } from '@/lib/api'
 import { cn, formatDate, formatCurrency } from '@/lib/utils'
 import type { Product, Supplier, Warehouse, StockBatch, BatchStatus } from '@/types/database'
 
@@ -59,11 +61,24 @@ function expiryBadge(iso: string | null): { label: string; cls: string } {
   return              { label: `${days}d left`,       cls: 'badge text-green-700 bg-green-100'}
 }
 
+function getProductName(product: { name: string; name_bm?: string | null }): string {
+  if (typeof document !== 'undefined') {
+    const locale = document.cookie.split(';').find(c => c.trim().startsWith('locale='))?.split('=')?.[1]
+    if (locale === 'ms' && product.name_bm) return product.name_bm
+  }
+  return product.name
+}
+
 // ════════════════════════════════════════════════════════════════════════
 //  StockingPage
 // ════════════════════════════════════════════════════════════════════════
+const BACKEND_URL = process.env.NEXT_PUBLIC_BACKEND_URL ?? ''
+
 export default function StockingPage() {
-  const supabase = createClient()
+  const supabase      = createClient()
+  const searchParams  = useSearchParams()
+  const poId          = searchParams.get('po_id')
+  const fromPO        = searchParams.get('from_po')
 
   const [products,      setProducts]      = useState<Product[]>([])
   const [suppliers,     setSuppliers]     = useState<Supplier[]>([])
@@ -71,6 +86,14 @@ export default function StockingPage() {
   const [recentBatches, setRecentBatches] = useState<StockBatch[]>([])
   const [isSaving,      setIsSaving]      = useState(false)
   const [isBooting,     setIsBooting]     = useState(true)
+  const [orgId,         setOrgId]         = useState<string | null>(null)
+
+  // Quick-add product modal state
+  const [showQuickAdd, setShowQuickAdd] = useState(false)
+  const [quickName,    setQuickName]    = useState('')
+  const [quickUom,     setQuickUom]     = useState('')
+  const [quickPrice,   setQuickPrice]   = useState('')
+  const [quickSaving,  setQuickSaving]  = useState(false)
 
   const today = new Date().toISOString().split('T')[0]
 
@@ -98,17 +121,64 @@ export default function StockingPage() {
         )
       : null
 
+  // ── Pre-fill from PO (when navigated from PO detail) ────────────────
+  useEffect(() => {
+    if (!poId) return
+    async function prefillFromPO() {
+      try {
+        const res = await fetch(`${BACKEND_URL}/api/purchase-orders/${poId}`, {
+          headers: await getAuthHeaders(),
+        })
+        if (!res.ok) return
+        const po = await res.json()
+        if (po.supplier_id) setValue('supplier_id', po.supplier_id)
+        if (po.warehouse_id) setValue('warehouse_id', po.warehouse_id, { shouldValidate: true })
+        // Pre-fill first unfully-received line's product
+        const pending = (po.lines ?? []).find(
+          (l: { ordered_qty: number; received_qty: number }) => l.ordered_qty > l.received_qty
+        )
+        if (pending) {
+          setValue('product_id', pending.product_id, { shouldValidate: true })
+          if (pending.unit_cost) setValue('unit_cost', pending.unit_cost)
+        }
+      } catch { /* silent */ }
+    }
+    prefillFromPO()
+  }, [poId]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ── Pre-fill supplier + warehouse from PO (stock-from-PO shortcut) ──
+  useEffect(() => {
+    if (!fromPO) return
+    async function prefillFromPOShortcut() {
+      try {
+        const res = await fetch(`${BACKEND_URL}/api/purchase-orders/${fromPO}`, {
+          headers: await getAuthHeaders(),
+        })
+        if (!res.ok) return
+        const po = await res.json()
+        const supplierId  = po.supplier?.id  ?? po.supplier_id
+        const warehouseId = po.warehouse?.id ?? po.warehouse_id
+        if (supplierId)  setValue('supplier_id',  supplierId)
+        if (warehouseId) setValue('warehouse_id', warehouseId, { shouldValidate: true })
+        toast.info(`Pre-filled from PO ${po.po_number}`)
+      } catch { /* silent */ }
+    }
+    prefillFromPOShortcut()
+  }, [fromPO]) // eslint-disable-line react-hooks/exhaustive-deps
+
   // ── Load reference data on mount ────────────────────────────────────
   useEffect(() => {
     async function boot() {
-      const [{ data: p }, { data: s }, { data: w }] = await Promise.all([
+      const [{ data: p }, { data: s }, { data: w }, { data: fetchedOrgId }] = await Promise.all([
         supabase.from('products').select('*').eq('is_active', true).order('name'),
         supabase.from('suppliers').select('*').eq('is_active', true).order('name'),
         supabase.from('warehouses').select('*').eq('is_active', true).order('name'),
+        supabase.rpc('get_my_org_id'),
       ])
       if (p) setProducts(p as Product[])
       if (s) setSuppliers(s as Supplier[])
       if (w) setWarehouses(w as Warehouse[])
+      if (fetchedOrgId) setOrgId(fetchedOrgId)
       setIsBooting(false)
       await refreshBatches()
     }
@@ -136,6 +206,32 @@ export default function StockingPage() {
       .order('created_at', { ascending: false })
       .limit(12)
     if (data) setRecentBatches(data as unknown as StockBatch[])
+  }
+
+  // ── Quick-add product ─────────────────────────────────────────────
+  async function handleQuickAddProduct() {
+    if (!quickName.trim() || !quickUom.trim() || !quickPrice) return
+    if (!orgId) { toast.error('Organisation not loaded — please reload'); return }
+    setQuickSaving(true)
+    try {
+      const { data, error } = await supabase.from('products').insert({
+        org_id:          orgId,
+        name:            quickName.trim(),
+        unit_of_measure: quickUom.trim(),
+        standard_price:  parseFloat(quickPrice),
+        category:        'General',
+      }).select().single()
+      if (error) throw error
+      setProducts(prev => [...prev, data as Product])
+      setValue('product_id', data.id)
+      setShowQuickAdd(false)
+      setQuickName(''); setQuickUom(''); setQuickPrice('')
+      toast.success('Product added')
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to add product')
+    } finally {
+      setQuickSaving(false)
+    }
   }
 
   // ── Submit ────────────────────────────────────────────────────────
@@ -232,6 +328,7 @@ export default function StockingPage() {
                   <button
                     type="button"
                     onClick={() => setValue('batch_number', makeBatchNumber())}
+                    aria-label="Auto-generate batch number"
                     className="btn-secondary px-3 shrink-0"
                     title="Auto-generate batch number"
                   >
@@ -289,13 +386,32 @@ export default function StockingPage() {
                 <label className="label">Product *</label>
                 <select {...register('product_id')} className="input-field">
                   <option value="">— Select product —</option>
-                  {products.map(p => (
-                    <option key={p.id} value={p.id}>{p.sku} – {p.name}</option>
-                  ))}
+                  {(() => {
+                    const groups = new Map<string, Product[]>()
+                    for (const p of products) {
+                      const key = p.category ?? ''
+                      if (!groups.has(key)) groups.set(key, [])
+                      groups.get(key)!.push(p)
+                    }
+                    return Array.from(groups.entries()).map(([cat, prods]) => (
+                      <optgroup key={cat} label={cat || 'Uncategorized'}>
+                        {prods.map(p => (
+                          <option key={p.id} value={p.id}>{p.sku} – {getProductName(p)}</option>
+                        ))}
+                      </optgroup>
+                    ))
+                  })()}
                 </select>
                 {errors.product_id && (
                   <FieldError>{errors.product_id.message}</FieldError>
                 )}
+                <button
+                  type="button"
+                  onClick={() => setShowQuickAdd(true)}
+                  className="text-xs text-brand-600 hover:underline mt-1"
+                >
+                  ＋ Add new product
+                </button>
               </div>
 
               <div>
@@ -377,6 +493,7 @@ export default function StockingPage() {
                 </label>
                 <input
                   type="number"
+                  inputMode="decimal"
                   step="0.001"
                   min="0"
                   {...register('initial_qty')}
@@ -394,6 +511,7 @@ export default function StockingPage() {
                 </label>
                 <input
                   type="number"
+                  inputMode="decimal"
                   step="0.001"
                   min="0"
                   {...register('weight_at_stocking')}
@@ -406,6 +524,7 @@ export default function StockingPage() {
                 <label className="label">Unit Cost (MYR)</label>
                 <input
                   type="number"
+                  inputMode="decimal"
                   step="0.0001"
                   min="0"
                   {...register('unit_cost')}
@@ -464,6 +583,7 @@ export default function StockingPage() {
             <button
               type="button"
               onClick={refreshBatches}
+              aria-label="Refresh recent arrivals"
               title="Refresh"
               className="text-gray-400 hover:text-gray-600 transition-colors p-1"
             >
@@ -539,6 +659,71 @@ export default function StockingPage() {
         </div>
 
       </div>
+
+      {/* ── Quick-add product modal ── */}
+      {showQuickAdd && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <div className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-xl space-y-4">
+            <h3 className="text-base font-semibold">Add New Product</h3>
+
+            <div>
+              <label className="label">Name *</label>
+              <input
+                type="text"
+                value={quickName}
+                onChange={e => setQuickName(e.target.value)}
+                className="input-field"
+                placeholder="e.g. Red Apple"
+                autoFocus
+              />
+            </div>
+
+            <div>
+              <label className="label">Unit of Measure *</label>
+              <input
+                type="text"
+                value={quickUom}
+                onChange={e => setQuickUom(e.target.value)}
+                className="input-field"
+                placeholder="kg / pcs / box"
+              />
+            </div>
+
+            <div>
+              <label className="label">Standard Price (MYR) *</label>
+              <input
+                type="number"
+                inputMode="decimal"
+                step="0.01"
+                min="0"
+                value={quickPrice}
+                onChange={e => setQuickPrice(e.target.value)}
+                className="input-field"
+                placeholder="0.00"
+              />
+            </div>
+
+            <div className="flex justify-end gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => { setShowQuickAdd(false); setQuickName(''); setQuickUom(''); setQuickPrice('') }}
+                className="btn-secondary"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleQuickAddProduct}
+                disabled={quickSaving || !quickName.trim() || !quickUom.trim() || !quickPrice}
+                className="btn-primary"
+              >
+                {quickSaving && <Loader2 className="h-4 w-4 animate-spin" />}
+                Save Product
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

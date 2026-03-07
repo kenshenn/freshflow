@@ -174,6 +174,13 @@ export default function PurchaseOrderDetailPage() {
             <Printer className="h-4 w-4" />
             Print PO
           </a>
+          <Link
+            href={`/stocking?from_po=${params.id}`}
+            className="btn-secondary flex items-center gap-2 text-sm"
+          >
+            <Package className="h-4 w-4" />
+            Stock from PO
+          </Link>
         </div>
       </div>
 
