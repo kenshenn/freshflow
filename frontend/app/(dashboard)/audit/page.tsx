@@ -1,21 +1,11 @@
 import type { Metadata } from 'next'
 import { createClient } from '@/lib/supabase/server'
-import { formatDateTime } from '@/lib/utils'
-import { cn } from '@/lib/utils'
-import { History, ArrowUpCircle, ArrowDownCircle, RefreshCw, Trash2, RotateCcw, ArrowRightLeft } from 'lucide-react'
+import { History } from 'lucide-react'
+import AuditTable from '@/components/reports/AuditTable'
 
 export const metadata: Metadata = { title: 'Audit Trail' }
 
-const LOG_META: Record<string, { label: string; color: string; Icon: React.ElementType }> = {
-  IN:       { label: 'Stock In',    color: 'text-green-700 bg-green-100', Icon: ArrowUpCircle     },
-  OUT:      { label: 'Sale / Out',  color: 'text-red-700   bg-red-100',   Icon: ArrowDownCircle   },
-  ADJUST:   { label: 'Adjustment', color: 'text-blue-700  bg-blue-100',  Icon: RefreshCw          },
-  WASTE:    { label: 'Waste',       color: 'text-gray-600  bg-gray-100',  Icon: Trash2             },
-  RETURN:   { label: 'Return',      color: 'text-amber-700 bg-amber-100', Icon: RotateCcw          },
-  TRANSFER: { label: 'Transfer',    color: 'text-purple-700 bg-purple-100', Icon: ArrowRightLeft   },
-}
-
-interface SearchParams { product?: string; batch?: string; type?: string }
+interface SearchParams { product?: string; type?: string }
 
 export default async function AuditPage({
   searchParams,
@@ -39,11 +29,9 @@ export default async function AuditPage({
 
   if (sp.type) query = query.eq('log_type', sp.type)
 
-  // QW-6: Text search — resolve batch IDs matching the term, then filter logs
   if (sp.product?.trim()) {
     const term = sp.product.trim()
 
-    // Find product IDs matching SKU or name
     const { data: matchedProducts } = await supabase
       .from('products')
       .select('id')
@@ -51,7 +39,6 @@ export default async function AuditPage({
 
     const productIds = matchedProducts?.map(p => p.id) ?? []
 
-    // Find batch IDs by batch_number OR by those products
     let batchOr = `batch_number.ilike.%${term}%`
     if (productIds.length > 0) batchOr += `,product_id.in.(${productIds.join(',')})`
 
@@ -62,15 +49,14 @@ export default async function AuditPage({
 
     const batchIds = matchedBatches?.map(b => b.id) ?? []
 
-    if (batchIds.length > 0) {
-      query = query.in('batch_id', batchIds)
-    } else {
-      // Force empty result — nothing matched
-      query = query.eq('batch_id', '00000000-0000-0000-0000-000000000000')
-    }
+    query = batchIds.length > 0
+      ? query.in('batch_id', batchIds)
+      : query.eq('batch_id', '00000000-0000-0000-0000-000000000000')
   }
 
   const { data: logs } = await query
+
+  const LOG_TYPES = ['IN', 'OUT', 'ADJUST', 'WASTE', 'RETURN', 'TRANSFER']
 
   return (
     <div className="space-y-8">
@@ -102,8 +88,8 @@ export default async function AuditPage({
             <label className="label text-xs">Log Type</label>
             <select name="type" defaultValue={sp.type} className="input-field text-sm">
               <option value="">All types</option>
-              {Object.keys(LOG_META).map(t => (
-                <option key={t} value={t}>{LOG_META[t].label}</option>
+              {LOG_TYPES.map(t => (
+                <option key={t} value={t}>{t}</option>
               ))}
             </select>
           </div>
@@ -113,72 +99,8 @@ export default async function AuditPage({
         </form>
       </div>
 
-      {/* Timeline */}
-      <div className="card overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="min-w-full">
-            <thead className="bg-gray-50 text-xs text-gray-500 uppercase tracking-wider">
-              <tr>
-                <th className="px-4 py-3 text-left">Timestamp</th>
-                <th className="px-4 py-3 text-left">Type</th>
-                <th className="px-4 py-3 text-left">Batch</th>
-                <th className="px-4 py-3 text-left">Product</th>
-                <th className="px-4 py-3 text-right">Qty Change</th>
-                <th className="px-4 py-3 text-right">Weight (KG)</th>
-                <th className="px-4 py-3 text-left">Reason</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-gray-100">
-              {(logs ?? []).map(log => {
-                const meta   = LOG_META[log.log_type] ?? LOG_META.ADJUST
-                const batch  = log.batch as { batch_number: string; product: { sku: string; name: string } } | null
-                return (
-                  <tr key={log.id} className="hover:bg-gray-50 text-sm">
-                    <td className="px-4 py-3 text-xs text-gray-500 whitespace-nowrap">
-                      {formatDateTime(log.created_at)}
-                    </td>
-                    <td className="px-4 py-3">
-                      <span className={cn('badge text-xs gap-1.5', meta.color)}>
-                        <meta.Icon className="h-3 w-3" />
-                        {meta.label}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3 font-mono text-xs text-gray-600">
-                      {batch?.batch_number ?? '—'}
-                    </td>
-                    <td className="px-4 py-3">
-                      <span className="text-xs text-gray-500">{batch?.product.sku}</span>
-                      {' '}
-                      <span className="text-sm text-gray-800">{batch?.product.name ?? '—'}</span>
-                    </td>
-                    <td className={cn(
-                      'px-4 py-3 text-right font-medium tabular-nums text-sm',
-                      log.qty_change > 0 ? 'text-green-700' : 'text-red-700',
-                    )}>
-                      {log.qty_change > 0 ? '+' : ''}{log.qty_change}
-                    </td>
-                    <td className="px-4 py-3 text-right text-xs text-gray-500 tabular-nums">
-                      {log.weight_change !== null
-                        ? `${log.weight_change > 0 ? '+' : ''}${log.weight_change}`
-                        : '—'}
-                    </td>
-                    <td className="px-4 py-3 text-xs text-gray-500 max-w-xs truncate">
-                      {log.reason ?? '—'}
-                    </td>
-                  </tr>
-                )
-              })}
-              {(logs ?? []).length === 0 && (
-                <tr>
-                  <td colSpan={7} className="px-4 py-12 text-center text-sm text-gray-400">
-                    No inventory movements recorded yet.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
+      {/* Table + export */}
+      <AuditTable logs={logs ?? []} />
     </div>
   )
 }

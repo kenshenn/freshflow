@@ -9,10 +9,13 @@ POST /api/organizations/me/invite  Add a member by user_id (owners only)
 DELETE /api/organizations/me/members/{user_id}  Remove a member (owners only)
 """
 
+import logging
 import re
 from typing import Optional
 from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel
+
+logger = logging.getLogger(__name__)
 
 from app.services.supabase_client import get_supabase
 from app.dependencies.auth import get_current_user_id, get_current_org_id
@@ -59,6 +62,10 @@ class InviteMemberRequest(BaseModel):
 class InviteByEmailRequest(BaseModel):
     email: str
     role:  str = "member"  # admin | member (owners cannot be invited)
+
+
+class UpdateMemberRoleRequest(BaseModel):
+    role: str  # admin | member
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -159,8 +166,9 @@ async def get_my_org(org_id: str = Depends(get_current_org_id)):
 
 @router.patch("/me")
 async def update_my_org(
-    body:   UpdateOrgRequest,
-    org_id: str = Depends(get_current_org_id),
+    body:    UpdateOrgRequest,
+    org_id:  str = Depends(get_current_org_id),
+    user_id: str = Depends(get_current_user_id),
 ):
     supabase = get_supabase()
 
@@ -169,6 +177,7 @@ async def update_my_org(
         supabase.table("org_members")
         .select("role")
         .eq("org_id", org_id)
+        .eq("user_id", user_id)
         .in_("role", ["owner", "admin"])
         .execute()
     )
@@ -331,3 +340,47 @@ async def remove_member(
 
     supabase.table("org_members").delete().eq("org_id", org_id).eq("user_id", target_user_id).execute()
     return {"ok": True}
+
+
+@router.patch("/me/members/{target_user_id}")
+async def update_member_role(
+    target_user_id: str,
+    body:    UpdateMemberRoleRequest,
+    org_id:  str = Depends(get_current_org_id),
+    user_id: str = Depends(get_current_user_id),
+):
+    """Change a member's role. Only owners can do this. Cannot change another owner's role."""
+    if body.role not in ("admin", "member"):
+        raise HTTPException(400, "Role must be 'admin' or 'member'")
+
+    supabase = get_supabase()
+
+    # Verify caller is owner
+    role_check = (
+        supabase.table("org_members")
+        .select("role")
+        .eq("org_id", org_id)
+        .eq("user_id", user_id)
+        .eq("role", "owner")
+        .execute()
+    )
+    if not role_check.data:
+        raise HTTPException(403, "Only owners can change member roles")
+
+    # Cannot demote another owner
+    target = (
+        supabase.table("org_members")
+        .select("role")
+        .eq("org_id", org_id)
+        .eq("user_id", target_user_id)
+        .single()
+        .execute()
+    )
+    if not target.data:
+        raise HTTPException(404, "Member not found")
+    if target.data["role"] == "owner":
+        raise HTTPException(400, "Cannot change an owner's role")
+
+    supabase.table("org_members").update({"role": body.role}) \
+        .eq("org_id", org_id).eq("user_id", target_user_id).execute()
+    return {"ok": True, "role": body.role}

@@ -11,7 +11,7 @@ import { useState, useEffect } from 'react'
 import { toast } from 'sonner'
 import {
   Users, Trash2, Loader2, UserPlus,
-  Crown, ShieldCheck, User, RefreshCw,
+  Crown, ShieldCheck, User, RefreshCw, Check,
 } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
 import { BACKEND_URL, getAuthHeaders } from '@/lib/api'
@@ -48,6 +48,8 @@ export default function MembersPanel() {
   const [inviteRole,  setInviteRole]  = useState<'admin' | 'member'>('member')
   const [inviting,    setInviting]    = useState(false)
   const [removingId,  setRemovingId]  = useState<string | null>(null)
+  const [pendingRole, setPendingRole] = useState<Record<string, string>>({})
+  const [savingRole,  setSavingRole]  = useState<string | null>(null)
 
   // Derive current user's role from the fetched member list
   const myRole   = members.find(m => m.user_id === myUserId)?.role ?? 'member'
@@ -102,6 +104,35 @@ export default function MembersPanel() {
       toast.error(err instanceof Error ? err.message : 'Invite failed')
     } finally {
       setInviting(false)
+    }
+  }
+
+  // ── Role change ────────────────────────────────────────────────────────────
+
+  async function handleRoleChange(member: Member) {
+    const newRole = pendingRole[member.user_id]
+    if (!newRole || newRole === member.role) return
+    setSavingRole(member.user_id)
+    try {
+      const headers = await getAuthHeaders()
+      const res = await fetch(`${BACKEND_URL}/api/organizations/me/members/${member.user_id}`, {
+        method:  'PATCH',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body:    JSON.stringify({ role: newRole }),
+      })
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}))
+        throw new Error((err as { detail?: string }).detail ?? 'Failed to update role')
+      }
+      setMembers(prev => prev.map(m =>
+        m.user_id === member.user_id ? { ...m, role: newRole as MemberRole } : m,
+      ))
+      setPendingRole(prev => { const n = { ...prev }; delete n[member.user_id]; return n })
+      toast.success('Role updated')
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not update role')
+    } finally {
+      setSavingRole(null)
     }
   }
 
@@ -165,7 +196,11 @@ export default function MembersPanel() {
             const cfg      = ROLE_CONFIG[member.role] ?? ROLE_CONFIG.member
             const { Icon } = cfg
             const isMe     = member.user_id === myUserId
-            const canRemove = isOwner && member.role !== 'owner' && !isMe
+            const canEdit  = isOwner && member.role !== 'owner' && !isMe
+            const currentRole   = pendingRole[member.user_id] ?? member.role
+            const roleChanged   = pendingRole[member.user_id] !== undefined && pendingRole[member.user_id] !== member.role
+            const isSavingThis  = savingRole === member.user_id
+            const isRemovingThis = removingId === member.user_id
 
             return (
               <li key={member.id} className="flex items-center gap-3 px-6 py-3.5">
@@ -194,21 +229,47 @@ export default function MembersPanel() {
                   </p>
                 </div>
 
-                {/* Role badge */}
-                <span className={cn('badge text-xs flex items-center gap-1 shrink-0', cfg.cls)}>
-                  <Icon className="h-3 w-3" />
-                  {cfg.label}
-                </span>
+                {/* Role — dropdown for editable rows, badge otherwise */}
+                {canEdit ? (
+                  <div className="flex items-center gap-1 shrink-0">
+                    <select
+                      value={currentRole}
+                      onChange={e => setPendingRole(prev => ({ ...prev, [member.user_id]: e.target.value }))}
+                      className="input-field text-xs py-0.5 w-24"
+                      disabled={isSavingThis}
+                    >
+                      <option value="admin">Admin</option>
+                      <option value="member">Member</option>
+                    </select>
+                    {roleChanged && (
+                      <button
+                        onClick={() => handleRoleChange(member)}
+                        disabled={isSavingThis}
+                        className="p-1 rounded text-green-600 hover:bg-green-50"
+                        aria-label="Save role"
+                      >
+                        {isSavingThis
+                          ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          : <Check className="h-3.5 w-3.5" />}
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <span className={cn('badge text-xs flex items-center gap-1 shrink-0', cfg.cls)}>
+                    <Icon className="h-3 w-3" />
+                    {cfg.label}
+                  </span>
+                )}
 
                 {/* Remove button */}
-                {canRemove && (
+                {canEdit && (
                   <button
                     onClick={() => handleRemove(member)}
-                    disabled={removingId === member.user_id}
+                    disabled={isRemovingThis}
                     className="text-gray-300 hover:text-red-500 disabled:opacity-50 transition-colors ml-1"
                     title={`Remove ${member.email ?? 'member'}`}
                   >
-                    {removingId === member.user_id
+                    {isRemovingThis
                       ? <Loader2 className="h-4 w-4 animate-spin" />
                       : <Trash2 className="h-4 w-4" />}
                   </button>

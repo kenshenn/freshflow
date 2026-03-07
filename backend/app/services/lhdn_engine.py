@@ -129,23 +129,43 @@ def _build_tax_subtotal(taxable: float, tax_amt: float, rate: float,
     }
 
 
-def build_payload(invoice: dict[str, Any], customer: dict[str, Any],
-                  lines: list[dict[str, Any]]) -> dict[str, Any]:
+def build_payload(
+    invoice:  dict[str, Any],
+    customer: dict[str, Any],
+    lines:    list[dict[str, Any]],
+    org:      dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """
     Build the full LHDN MyInvois UBL JSON payload.
     All 55 mandatory fields are populated.
+    Supplier details are read from the org record (with env var fallbacks).
     """
     now      = datetime.now(timezone.utc)
     currency = invoice.get("currency_code", "MYR")
-    sup      = settings  # supplier from env config
+    org      = org or {}
+
+    # Supplier fields: org record takes priority, env vars as fallback
+    sup_name     = org.get("name")             or settings.supplier_name
+    sup_tin      = org.get("tin_number")       or settings.supplier_tin
+    sup_brn      = org.get("brn_ssm")          or settings.supplier_brn or None
+    sup_sst      = org.get("sst_reg")          or settings.supplier_sst or None
+    sup_msic     = org.get("msic_code")        or settings.supplier_msic
+    sup_addr1    = org.get("address")          or settings.supplier_addr1
+    sup_city     = org.get("city")             or settings.supplier_city
+    sup_postcode = org.get("postcode")         or settings.supplier_postcode
+    sup_state    = org.get("state")            or settings.supplier_state
+    sup_phone    = org.get("phone")            or settings.supplier_phone
+    sup_email    = org.get("email")            or settings.supplier_email
+    sup_activity = settings.supplier_activity  # env-only, not in org table
 
     invoice_lines = []
     for i, line in enumerate(lines, start=1):
         qty       = float(line["quantity"])
-        unit_code = UNIT_CODES.get(line["unit_of_measure"], "H87")
-        subtotal  = float(line["subtotal"])
+        unit_code = UNIT_CODES.get(line.get("unit_of_measure", "KG"), "H87")
+        subtotal  = float(line.get("subtotal") or line.get("line_total_excl") or 0)
         sst_rate  = float(line.get("sst_rate", 0))
         sst_amt   = float(line.get("sst_amount", 0))
+        line_tot  = float(line.get("line_total") or line.get("line_total_incl") or subtotal)
 
         il: dict[str, Any] = {
             "ID":                  _v(str(i)),
@@ -154,7 +174,7 @@ def build_payload(invoice: dict[str, Any], customer: dict[str, Any],
             "Item": [{
                 "CommodityClassification": [
                     {"ItemClassificationCode": [{"_": line.get("classification_code", "004"), "listID": "CLASS"}]},
-                    {"ItemClassificationCode": [{"_": line.get("msic_code", sup.supplier_msic), "listID": "PTC"}]},
+                    {"ItemClassificationCode": [{"_": line.get("msic_code", sup_msic), "listID": "PTC"}]},
                 ],
                 "Description": _v(line["description"]),
             }],
@@ -163,7 +183,7 @@ def build_payload(invoice: dict[str, Any], customer: dict[str, Any],
                 "TaxAmount":  _amt(sst_amt, currency),
                 "TaxSubtotal": [_build_tax_subtotal(subtotal, sst_amt, sst_rate, currency)],
             }],
-            "ItemPriceExtension": [{"Amount": _amt(float(line["line_total"]), currency)}],
+            "ItemPriceExtension": [{"Amount": _amt(line_tot, currency)}],
         }
         invoice_lines.append(il)
 
@@ -188,14 +208,14 @@ def build_payload(invoice: dict[str, Any], customer: dict[str, Any],
             "TaxCurrencyCode":      _v(currency),
 
             "AccountingSupplierParty": [{
-                "AdditionalAccountID": [{"_": sup.supplier_msic, "schemeAgencyName": "CertEX"}],
+                "AdditionalAccountID": [{"_": sup_msic, "schemeAgencyName": "CertEX"}],
                 "Party": _build_party(
-                    name=sup.supplier_name, tin=sup.supplier_tin,
-                    brn=sup.supplier_brn or None, sst=sup.supplier_sst or None,
-                    addr1=sup.supplier_addr1, addr2=None,
-                    city=sup.supplier_city, postcode=sup.supplier_postcode,
-                    state=sup.supplier_state, country="MYS",
-                    phone=sup.supplier_phone, email=sup.supplier_email,
+                    name=sup_name, tin=sup_tin,
+                    brn=sup_brn, sst=sup_sst,
+                    addr1=sup_addr1, addr2=None,
+                    city=sup_city, postcode=sup_postcode,
+                    state=sup_state, country="MYS",
+                    phone=sup_phone, email=sup_email,
                 ),
             }],
 
@@ -228,6 +248,131 @@ def build_payload(invoice: dict[str, Any], customer: dict[str, Any],
             }],
 
             "InvoiceLine": invoice_lines,
+        }],
+    }
+    return payload
+
+
+# ─────────────────────────────────────────────────────────────────
+# Credit Note Payload Builder (LHDN document type "02")
+# ─────────────────────────────────────────────────────────────────
+
+def build_credit_note_payload(
+    credit_note:      dict[str, Any],
+    customer:         dict[str, Any],
+    lines:            list[dict[str, Any]],
+    original_invoice: dict[str, Any],
+    org:              dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """
+    Build a UBL 2.1 credit note payload (InvoiceTypeCode "02").
+    References the original invoice via BillingReference.
+    Structure mirrors build_payload() but indicates a reversal.
+    """
+    now      = datetime.now(timezone.utc)
+    currency = credit_note.get("currency_code", "MYR")
+    org      = org or {}
+
+    sup_name     = org.get("name")             or settings.supplier_name
+    sup_tin      = org.get("tin_number")       or settings.supplier_tin
+    sup_brn      = org.get("brn_ssm")          or settings.supplier_brn or None
+    sup_sst      = org.get("sst_reg")          or settings.supplier_sst or None
+    sup_msic     = org.get("msic_code")        or settings.supplier_msic
+    sup_addr1    = org.get("address")          or settings.supplier_addr1
+    sup_city     = org.get("city")             or settings.supplier_city
+    sup_postcode = org.get("postcode")         or settings.supplier_postcode
+    sup_state    = org.get("state")            or settings.supplier_state
+    sup_phone    = org.get("phone")            or settings.supplier_phone
+    sup_email    = org.get("email")            or settings.supplier_email
+
+    credit_lines = []
+    for i, line in enumerate(lines, start=1):
+        qty      = float(line.get("quantity", 0))
+        subtotal = float(line.get("subtotal") or line.get("line_total") or 0)
+        il: dict[str, Any] = {
+            "ID":                  _v(str(i)),
+            "InvoicedQuantity":    [{"_": qty, "unitCode": "H87"}],
+            "LineExtensionAmount": _amt(subtotal, currency),
+            "Item": [{
+                "CommodityClassification": [
+                    {"ItemClassificationCode": [{"_": "004", "listID": "CLASS"}]},
+                    {"ItemClassificationCode": [{"_": sup_msic, "listID": "PTC"}]},
+                ],
+                "Description": _v(line.get("description", "Credit")),
+            }],
+            "Price": [{"PriceAmount": _amt(float(line.get("unit_price", 0)), currency)}],
+            "TaxTotal": [{
+                "TaxAmount":  _amt(0, currency),
+                "TaxSubtotal": [_build_tax_subtotal(subtotal, 0, 0, currency)],
+            }],
+            "ItemPriceExtension": [{"Amount": _amt(subtotal, currency)}],
+        }
+        credit_lines.append(il)
+
+    total_amount = float(credit_note.get("total_amount", 0))
+    orig_uuid    = original_invoice.get("lhdn_uuid") or original_invoice.get("invoice_number", "")
+
+    payload: dict[str, Any] = {
+        "_D": "urn:oasis:names:specification:ubl:schema:xsd:Invoice-2",
+        "_A": "urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2",
+        "_B": "urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2",
+        "Invoice": [{
+            "ID":                   _v(credit_note["credit_note_number"]),
+            "IssueDate":            _v(credit_note.get("issue_date", now.strftime("%Y-%m-%d"))),
+            "IssueTime":            _v(now.strftime("%H:%M:%SZ")),
+            "InvoiceTypeCode":      [{"_": "02", "listVersionID": "1.0"}],
+            "DocumentCurrencyCode": _v(currency),
+            "TaxCurrencyCode":      _v(currency),
+
+            # Reference to original invoice
+            "BillingReference": [{
+                "InvoiceDocumentReference": [{
+                    "ID":   _v(original_invoice.get("invoice_number", "")),
+                    "UUID": _v(orig_uuid),
+                }],
+            }],
+
+            "AccountingSupplierParty": [{
+                "AdditionalAccountID": [{"_": sup_msic, "schemeAgencyName": "CertEX"}],
+                "Party": _build_party(
+                    name=sup_name, tin=sup_tin,
+                    brn=sup_brn, sst=sup_sst,
+                    addr1=sup_addr1, addr2=None,
+                    city=sup_city, postcode=sup_postcode,
+                    state=sup_state, country="MYS",
+                    phone=sup_phone, email=sup_email,
+                ),
+            }],
+
+            "AccountingCustomerParty": [{
+                "Party": _build_party(
+                    name=customer.get("name", ""),
+                    tin=customer.get("tin_number") or "EI00000000010",
+                    brn=customer.get("brn_ssm"),
+                    sst=customer.get("sst_registration"),
+                    addr1=customer.get("billing_address") or "N/A",
+                    addr2=None,
+                    city=customer.get("billing_city") or "Kuala Lumpur",
+                    postcode=customer.get("billing_postcode") or "50000",
+                    state=customer.get("billing_state") or "14",
+                    country="MYS",
+                ),
+            }],
+
+            "TaxTotal": [{
+                "TaxAmount":  _amt(0, currency),
+                "TaxSubtotal": [_build_tax_subtotal(total_amount, 0, 0, currency)],
+            }],
+
+            "LegalMonetaryTotal": [{
+                "LineExtensionAmount":  _amt(total_amount, currency),
+                "TaxExclusiveAmount":   _amt(total_amount, currency),
+                "TaxInclusiveAmount":   _amt(total_amount, currency),
+                "AllowanceTotalAmount": _amt(0, currency),
+                "PayableAmount":        _amt(total_amount, currency),
+            }],
+
+            "InvoiceLine": credit_lines,
         }],
     }
     return payload

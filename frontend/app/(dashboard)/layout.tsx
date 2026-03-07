@@ -1,6 +1,6 @@
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
-import Sidebar from '@/components/layout/Sidebar'
+import DashboardShell from '@/components/layout/DashboardShell'
 
 export default async function DashboardLayout({ children }: { children: React.ReactNode }) {
   const supabase = await createClient()
@@ -23,14 +23,5 @@ export default async function DashboardLayout({ children }: { children: React.Re
 
   const orgName = org?.name ?? 'My Organization'
 
-  return (
-    <div className="flex h-screen overflow-hidden bg-gray-50">
-      <Sidebar orgName={orgName} />
-      <main className="flex-1 overflow-y-auto pl-64">
-        <div className="page-container">
-          {children}
-        </div>
-      </main>
-    </div>
-  )
+  return <DashboardShell orgName={orgName}>{children}</DashboardShell>
 }

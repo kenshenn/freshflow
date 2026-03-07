@@ -6,6 +6,8 @@ GET  /api/lhdn/status/{id}   Poll validation status
 POST /api/lhdn/cancel/{id}   Cancel a validated invoice
 """
 
+import logging
+
 from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel
 from typing import Any
@@ -13,6 +15,8 @@ from typing import Any
 from app.services.lhdn_engine import submit_invoice, poll_invoice_status, build_payload
 from app.services.supabase_client import get_supabase
 from app.dependencies.auth import get_current_org_id
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -56,8 +60,13 @@ async def submit_to_lhdn(
     if invoice.get("lhdn_status") == "validated":
         raise HTTPException(status_code=409, detail="Invoice already validated by LHDN")
 
+    # Fetch the org record for multi-tenant supplier details
+    org_result = supabase.table("organizations").select("*") \
+        .eq("id", org_id).single().execute()
+    org = org_result.data or {}
+
     # Build payload if not provided
-    payload = req.payload or build_payload(invoice, customer, lines)
+    payload = req.payload or build_payload(invoice, customer, lines, org)
 
     result = await submit_invoice(req.invoice_id, payload)
     return SubmitResponse(**result)

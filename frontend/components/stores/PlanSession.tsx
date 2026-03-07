@@ -171,6 +171,7 @@ export default function PlanSession({ store, fefoRows, products }: Props) {
       {/* ── Header ── */}
       <div className="flex items-center gap-3">
         <button
+          aria-label="Back to store"
           onClick={() => router.push(`/stores/${store.id}`)}
           className="text-gray-400 hover:text-gray-700 transition-colors"
         >
@@ -224,6 +225,7 @@ export default function PlanSession({ store, fefoRows, products }: Props) {
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
+                <caption className="sr-only">FEFO stock suggestions for session planning</caption>
                 <thead>
                   <tr className="border-b border-gray-100 bg-gray-50 text-xs text-gray-500 uppercase tracking-wide">
                     <th className="w-8 px-4 py-3"></th>
@@ -295,6 +297,7 @@ export default function PlanSession({ store, fefoRows, products }: Props) {
                         <td className="px-4 py-3 text-right">
                           <input
                             type="number"
+                            inputMode="decimal"
                             step="0.001"
                             min="0"
                             max={row.current_qty}
@@ -309,6 +312,7 @@ export default function PlanSession({ store, fefoRows, products }: Props) {
                         <td className="px-4 py-3 text-right">
                           <input
                             type="number"
+                            inputMode="decimal"
                             step="0.0001"
                             min="0"
                             className="input-field w-28 text-right"

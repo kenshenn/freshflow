@@ -11,6 +11,18 @@ import type { Store, StoreSession, StoreSessionItem, StoreSessionStatus } from '
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
+/** Revenue for a single reconciliation row, handling both read-only and edit modes */
+function calcItemRevenue(
+  item:       StoreSessionItem,
+  row:        ReconcileRow | undefined,
+  isReadOnly: boolean,
+): number {
+  const sold    = isReadOnly ? Number(item.qty_sold ?? 0)        : (parseFloat(row?.qty_sold    ?? '') || 0)
+  const discPct = isReadOnly ? Number(item.discount_pct ?? 0)    : (parseFloat(row?.discount_pct ?? '') || 0)
+  const discAmt = isReadOnly ? Number(item.discount_amount ?? 0) : (parseFloat(row?.discount_amount ?? '') || 0)
+  return sold * calcEffectivePrice(item.retail_price, discAmt, discPct)
+}
+
 const STATUS_COLORS: Record<StoreSessionStatus, string> = {
   planned:   'bg-blue-100 text-blue-700',
   active:    'bg-amber-100 text-amber-700',
@@ -177,6 +189,7 @@ export default function ReconcileSession({ store, session, initialItems }: Props
       {/* ── Header ── */}
       <div className="flex items-center gap-3">
         <button
+          aria-label="Back to session"
           onClick={() => router.push(`/stores/${store.id}`)}
           className="text-gray-400 hover:text-gray-700 transition-colors"
         >
@@ -246,8 +259,96 @@ export default function ReconcileSession({ store, session, initialItems }: Props
             <p>No items in this session</p>
           </div>
         ) : (
-          <div className="overflow-x-auto">
+          <>
+            {/* ── Mobile: one card per item ── */}
+            <div className="lg:hidden divide-y divide-gray-100">
+              {initialItems.map(item => {
+                type JoinedProduct = { name: string; unit_of_measure: string }
+                const prod    = item.product as unknown as JoinedProduct | undefined
+                const row     = rows[item.id]
+                const hasErr  = !!errors[item.id]
+
+                return (
+                  <div key={item.id} className="px-5 py-4 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <p className="font-medium text-gray-900 text-sm">{prod?.name ?? '—'}</p>
+                      <span className="text-xs text-gray-500 tabular-nums">
+                        Brought: {item.qty_brought} {prod?.unit_of_measure}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-3">
+                      {(['qty_sold', 'qty_returned', 'qty_wasted'] as const).map(field => (
+                        <div key={field}>
+                          <label className="label capitalize">
+                            {field.replace('qty_', '')}
+                          </label>
+                          {isReadOnly ? (
+                            <p className={cn(
+                              'text-sm tabular-nums font-medium',
+                              field === 'qty_wasted' ? 'text-red-600' : 'text-gray-800',
+                            )}>
+                              {String(item[field as keyof StoreSessionItem] ?? 0)}
+                            </p>
+                          ) : (
+                            <input
+                              type="number"
+                              inputMode="decimal"
+                              step="0.001"
+                              min="0"
+                              className={cn('input-field text-center', hasErr && 'border-red-300')}
+                              value={row?.[field] ?? ''}
+                              onChange={e => update(item.id, field, e.target.value)}
+                              placeholder="0"
+                            />
+                          )}
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="label">Disc %</label>
+                        {isReadOnly ? (
+                          <p className="text-sm text-gray-600 tabular-nums">
+                            {Number(item.discount_pct) > 0 ? `${item.discount_pct}%` : '—'}
+                          </p>
+                        ) : (
+                          <input
+                            type="number"
+                            inputMode="decimal"
+                            step="0.1"
+                            min="0"
+                            max="100"
+                            className={cn('input-field text-center', hasErr && 'border-red-300')}
+                            value={row?.discount_pct ?? ''}
+                            onChange={e => update(item.id, 'discount_pct', e.target.value)}
+                            placeholder="0"
+                          />
+                        )}
+                      </div>
+                      <div className="flex items-end pb-1">
+                        <p className="text-sm font-semibold text-gray-900">
+                          {formatCurrency(calcItemRevenue(item, row, isReadOnly))}
+                        </p>
+                      </div>
+                    </div>
+
+                    {hasErr && (
+                      <p className="text-xs text-red-600 flex items-center gap-1">
+                        <AlertCircle className="h-3 w-3" />
+                        {errors[item.id]}
+                      </p>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+
+            {/* ── Desktop: full table ── */}
+            <div className="hidden lg:block overflow-x-auto">
             <table className="w-full text-sm">
+              <caption className="sr-only">Session reconciliation — quantities and revenue by product</caption>
               <thead>
                 <tr className="border-b border-gray-100 bg-gray-50 text-xs text-gray-500 uppercase tracking-wide">
                   <th className="text-left px-5 py-3">Product</th>
@@ -318,7 +419,7 @@ export default function ReconcileSession({ store, session, initialItems }: Props
                           <span className="tabular-nums font-medium text-gray-800">{item.qty_sold}</span>
                         ) : (
                           <input
-                            type="number" step="0.001" min="0" max={item.qty_brought}
+                            type="number" inputMode="decimal" step="0.001" min="0" max={item.qty_brought}
                             className={cn('input-field w-20 text-right', hasError && 'border-red-300')}
                             value={row?.qty_sold ?? ''}
                             onChange={e => update(item.id, 'qty_sold', e.target.value)}
@@ -333,7 +434,7 @@ export default function ReconcileSession({ store, session, initialItems }: Props
                           <span className="tabular-nums text-gray-600">{item.qty_returned}</span>
                         ) : (
                           <input
-                            type="number" step="0.001" min="0" max={item.qty_brought}
+                            type="number" inputMode="decimal" step="0.001" min="0" max={item.qty_brought}
                             className={cn('input-field w-20 text-right', hasError && 'border-red-300')}
                             value={row?.qty_returned ?? ''}
                             onChange={e => update(item.id, 'qty_returned', e.target.value)}
@@ -348,7 +449,7 @@ export default function ReconcileSession({ store, session, initialItems }: Props
                           <span className="tabular-nums text-red-600">{item.qty_wasted}</span>
                         ) : (
                           <input
-                            type="number" step="0.001" min="0" max={item.qty_brought}
+                            type="number" inputMode="decimal" step="0.001" min="0" max={item.qty_brought}
                             className={cn('input-field w-20 text-right', hasError && 'border-red-300')}
                             value={row?.qty_wasted ?? ''}
                             onChange={e => update(item.id, 'qty_wasted', e.target.value)}
@@ -365,7 +466,7 @@ export default function ReconcileSession({ store, session, initialItems }: Props
                           </span>
                         ) : (
                           <input
-                            type="number" step="0.1" min="0" max="100"
+                            type="number" inputMode="decimal" step="0.1" min="0" max="100"
                             className={cn('input-field w-20 text-right', hasError && 'border-red-300')}
                             value={row?.discount_pct ?? ''}
                             onChange={e => update(item.id, 'discount_pct', e.target.value)}
@@ -382,7 +483,7 @@ export default function ReconcileSession({ store, session, initialItems }: Props
                           </span>
                         ) : (
                           <input
-                            type="number" step="0.01" min="0"
+                            type="number" inputMode="decimal" step="0.01" min="0"
                             className={cn('input-field w-24 text-right', hasError && 'border-red-300')}
                             value={row?.discount_amount ?? ''}
                             onChange={e => update(item.id, 'discount_amount', e.target.value)}
@@ -407,7 +508,8 @@ export default function ReconcileSession({ store, session, initialItems }: Props
                 })}
               </tbody>
             </table>
-          </div>
+            </div>
+          </>
         )}
       </div>
 

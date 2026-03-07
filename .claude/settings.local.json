@@ -11,7 +11,10 @@
       "Bash(python3:*)",
       "Bash(npm ls:*)",
       "Bash(node -e:*)",
-      "Bash(find:*)"
+      "Bash(find:*)",
+      "Bash(ls:*)",
+      "Bash(grep:*)",
+      "Bash(git:*)"
     ]
   }
 }

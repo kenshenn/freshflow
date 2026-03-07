@@ -7,11 +7,13 @@
  */
 
 import { useState } from 'react'
+import Link from 'next/link'
 import {
   Brain, AlertTriangle, Package, FileText,
   Loader2, CheckCircle2, ChevronDown, ChevronUp,
-  Sparkles,
+  Sparkles, ShoppingCart,
 } from 'lucide-react'
+import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
 import type { AIInsight, InsightType } from '@/types/database'
 import { BACKEND_URL, getAuthHeaders } from '@/lib/api'
@@ -278,6 +280,7 @@ export default function AIReportsPage({ initialInsights }: Props) {
   const [resultTs, setResultTs] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [insights, setInsights] = useState<AIInsight[]>(initialInsights)
+  const [creatingPOs, setCreatingPOs] = useState(false)
 
   const tab = TABS.find(t => t.id === activeTab)!
 
@@ -334,6 +337,31 @@ export default function AIReportsPage({ initialInsights }: Props) {
     }
   }
 
+  async function handleCreatePOs() {
+    if (result?.type !== 'restock' || result.insights.length === 0) return
+
+    setCreatingPOs(true)
+    try {
+      const authHeaders = await getAuthHeaders()
+      const res = await fetch(`${BACKEND_URL}/api/purchase-orders/from-suggestions`, {
+        method: 'POST',
+        headers: { ...authHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ suggestions: result.insights }),
+      })
+      const data = await res.json() as { created_pos: number; po_ids: string[]; skipped: { product_name: string; reason: string }[] }
+      if (!res.ok) throw new Error((data as { detail?: string }).detail ?? 'PO creation failed')
+
+      const skippedMsg = data.skipped.length > 0
+        ? ` (${data.skipped.length} skipped — no known supplier)`
+        : ''
+      toast.success(`${data.created_pos} draft PO(s) created${skippedMsg}`)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to create POs')
+    } finally {
+      setCreatingPOs(false)
+    }
+  }
+
   function switchTab(id: InsightType) {
     setActiveTab(id)
     setResult(null)
@@ -384,7 +412,7 @@ export default function AIReportsPage({ initialInsights }: Props) {
       <div className="card p-6">
         <p className="text-sm text-gray-600 mb-5">{tab.description}</p>
 
-        <div className="flex items-center gap-4">
+        <div className="flex items-center gap-4 flex-wrap">
           <button
             onClick={generate}
             disabled={loading}
@@ -401,6 +429,12 @@ export default function AIReportsPage({ initialInsights }: Props) {
               Asking Gemini — this may take a few seconds…
             </p>
           )}
+
+          {resultTs && !loading && (
+            <p className="text-sm text-gray-500 font-medium">
+              Last run: {formatTs(resultTs)}
+            </p>
+          )}
         </div>
 
         {error && (
@@ -411,14 +445,25 @@ export default function AIReportsPage({ initialInsights }: Props) {
       </div>
 
       {/* Result */}
-      {result && (
-        <div className="space-y-1.5">
-          {resultTs && (
-            <p className="text-xs text-gray-400 text-right">
-              Generated {formatTs(resultTs)}
-            </p>
-          )}
-          <ResultDisplay result={result} />
+      {result && <ResultDisplay result={result} />}
+
+      {/* Restock: Create POs bulk action */}
+      {result?.type === 'restock' && result.insights.length > 0 && (
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={handleCreatePOs}
+            disabled={creatingPOs}
+            className="btn-secondary flex items-center gap-2 text-brand-700 border-brand-300 hover:bg-brand-50"
+          >
+            {creatingPOs
+              ? <Loader2 className="h-4 w-4 animate-spin" />
+              : <ShoppingCart className="h-4 w-4" />}
+            {creatingPOs ? 'Creating POs…' : `Create Draft PO(s) for ${result.insights.length} item(s)`}
+          </button>
+          <Link href="/purchase-orders" className="text-xs text-brand-600 hover:underline">
+            View all purchase orders →
+          </Link>
         </div>
       )}
 

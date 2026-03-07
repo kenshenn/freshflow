@@ -6,6 +6,7 @@ import { Plus, Search, FileDown, ExternalLink } from 'lucide-react'
 import type { Invoice } from '@/types/database'
 import InvoiceStatusBadge from './InvoiceStatusBadge'
 import { cn, formatCurrency, formatDate } from '@/lib/utils'
+import PaginationBar from '@/components/ui/PaginationBar'
 
 const LHDN_STATUS_OPTIONS = [
   { value: '',          label: 'All LHDN statuses' },
@@ -36,12 +37,17 @@ const PAYMENT_BADGE: Record<string, string> = {
 
 interface Props {
   initialInvoices: Invoice[]
+  page:     number
+  pageSize: number
+  total:    number
 }
 
-export default function InvoicesTable({ initialInvoices }: Props) {
+export default function InvoicesTable({ initialInvoices, page, pageSize, total }: Props) {
   const [search,         setSearch]         = useState('')
   const [lhdnFilter,     setLhdnFilter]     = useState('')
   const [paymentFilter,  setPaymentFilter]  = useState('')
+  const [fromDate,       setFromDate]       = useState('')
+  const [toDate,         setToDate]         = useState('')
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -53,9 +59,11 @@ export default function InvoicesTable({ initialInvoices }: Props) {
       }
       if (lhdnFilter    && inv.lhdn_status !== lhdnFilter)   return false
       if (paymentFilter && inv.status       !== paymentFilter) return false
+      if (fromDate && inv.invoice_date < fromDate) return false
+      if (toDate   && inv.invoice_date > toDate)   return false
       return true
     })
-  }, [initialInvoices, search, lhdnFilter, paymentFilter])
+  }, [initialInvoices, search, lhdnFilter, paymentFilter, fromDate, toDate])
 
   const stats = useMemo(() => ({
     count:     initialInvoices.length,
@@ -70,6 +78,31 @@ export default function InvoicesTable({ initialInvoices }: Props) {
     window.open(`/invoices/${id}/print`, '_blank')
   }
 
+  function exportCSV() {
+    const cols = ['Invoice #', 'Customer', 'Invoice Date', 'Due Date', 'Amount', 'Currency', 'Payment Status', 'LHDN Status', 'LHDN UIN']
+    const rows = filtered.map(inv => [
+      inv.invoice_number,
+      inv.customer?.name ?? '',
+      inv.invoice_date,
+      inv.due_date ?? '',
+      Number(inv.total_incl_tax).toFixed(2),
+      inv.currency_code ?? 'MYR',
+      inv.status,
+      inv.lhdn_status,
+      inv.lhdn_uin ?? '',
+    ])
+    const csv = [cols, ...rows]
+      .map(row => row.map(cell => `"${String(cell).replace(/"/g, '""')}"`).join(','))
+      .join('\n')
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
+    const url  = URL.createObjectURL(blob)
+    const a    = document.createElement('a')
+    a.href     = url
+    a.download = `invoices-${new Date().toISOString().slice(0, 10)}.csv`
+    a.click()
+    URL.revokeObjectURL(url)
+  }
+
   return (
     <div className="space-y-6">
 
@@ -79,10 +112,21 @@ export default function InvoicesTable({ initialInvoices }: Props) {
           <h1>Invoices</h1>
           <p className="mt-1 text-sm text-gray-500">{stats.count} total invoices</p>
         </div>
-        <Link href="/invoices/new" className="btn-primary">
-          <Plus className="h-4 w-4" />
-          New Invoice
-        </Link>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={exportCSV}
+            className="btn-secondary"
+            title="Export filtered invoices as CSV"
+          >
+            <FileDown className="h-4 w-4" />
+            Export CSV
+          </button>
+          <Link href="/invoices/new" className="btn-primary">
+            <Plus className="h-4 w-4" />
+            New Invoice
+          </Link>
+        </div>
       </div>
 
       {/* ── Summary cards ── */}
@@ -94,8 +138,8 @@ export default function InvoicesTable({ initialInvoices }: Props) {
       </div>
 
       {/* ── Filters ── */}
-      <div className="card p-4 flex flex-col sm:flex-row gap-3">
-        <div className="relative flex-1">
+      <div className="card p-4 flex flex-col sm:flex-row gap-3 flex-wrap">
+        <div className="relative flex-1 min-w-48">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
           <input
             type="text"
@@ -103,6 +147,23 @@ export default function InvoicesTable({ initialInvoices }: Props) {
             value={search}
             onChange={e => setSearch(e.target.value)}
             className="input-field pl-9"
+          />
+        </div>
+        <div className="flex items-center gap-2">
+          <input
+            type="date"
+            value={fromDate}
+            onChange={e => setFromDate(e.target.value)}
+            className="input-field sm:w-36"
+            aria-label="From date"
+          />
+          <span className="text-gray-400 text-sm">—</span>
+          <input
+            type="date"
+            value={toDate}
+            onChange={e => setToDate(e.target.value)}
+            className="input-field sm:w-36"
+            aria-label="To date"
           />
         </div>
         <select
@@ -233,6 +294,7 @@ export default function InvoicesTable({ initialInvoices }: Props) {
             Showing {filtered.length} of {initialInvoices.length} invoices
           </div>
         )}
+        <PaginationBar page={page} pageSize={pageSize} total={total} />
       </div>
 
     </div>

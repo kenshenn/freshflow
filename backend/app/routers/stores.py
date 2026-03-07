@@ -16,6 +16,7 @@ Shrinkage logic (per store):
     If gap > qty_brought * (shrinkage_tolerance_pct / 100)  →  flag in response
 """
 
+import logging
 from datetime import timezone, datetime
 from decimal import Decimal
 
@@ -24,6 +25,8 @@ from pydantic import BaseModel, Field
 
 from app.services.supabase_client import get_supabase
 from app.dependencies.auth import get_current_org_id
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 

@@ -8,7 +8,7 @@
 
 import { useState } from 'react'
 import { toast } from 'sonner'
-import { Save, Loader2, Building2, BadgeCheck } from 'lucide-react'
+import { Save, Loader2, Building2, BadgeCheck, CheckCircle2, XCircle } from 'lucide-react'
 import { BACKEND_URL, getAuthHeaders } from '@/lib/api'
 import type { Organization } from '@/types/database'
 
@@ -144,6 +144,71 @@ export default function OrgSettingsForm({ org }: Props) {
           </p>
         </div>
       </div>
+
+      {/* LHDN e-Invoice Readiness Checklist */}
+      {(() => {
+        const requiredFields = [
+          { key: 'tin_number' as const, label: 'TIN Number' },
+          { key: 'brn_ssm'   as const, label: 'BRN / SSM Registration' },
+          { key: 'msic_code' as const, label: 'MSIC Code' },
+        ]
+        const recommendedFields = [
+          { key: 'address'  as const, label: 'Business Address' },
+          { key: 'city'     as const, label: 'City' },
+          { key: 'postcode' as const, label: 'Postcode' },
+          { key: 'state'    as const, label: 'State' },
+          { key: 'sst_reg'  as const, label: 'SST Registration' },
+        ]
+        const reqComplete = requiredFields.filter(f => !!form[f.key]).length
+        const badgeColor = reqComplete === requiredFields.length
+          ? 'bg-green-100 text-green-700'
+          : reqComplete > 0
+          ? 'bg-amber-100 text-amber-700'
+          : 'bg-red-100 text-red-700'
+
+        return (
+          <div className="card p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-semibold text-gray-700 uppercase tracking-wide">
+                LHDN e-Invoice Readiness
+              </h2>
+              <span className={`badge ${badgeColor}`}>
+                {reqComplete} / {requiredFields.length} required complete
+              </span>
+            </div>
+
+            <div className="space-y-2">
+              <p className="text-xs font-medium text-gray-500 uppercase tracking-wide">Required</p>
+              {requiredFields.map(f => (
+                <div key={f.key} className="flex items-center gap-3">
+                  {form[f.key]
+                    ? <CheckCircle2 className="h-4 w-4 text-green-500 shrink-0" />
+                    : <XCircle     className="h-4 w-4 text-red-400 shrink-0" />}
+                  <span className="text-sm text-gray-700">{f.label}</span>
+                  <span className="text-xs text-gray-400 ml-auto truncate max-w-xs">
+                    {form[f.key] || 'Missing'}
+                  </span>
+                </div>
+              ))}
+            </div>
+
+            <div className="space-y-2">
+              <p className="text-xs font-medium text-gray-500 uppercase tracking-wide">Recommended</p>
+              {recommendedFields.map(f => (
+                <div key={f.key} className="flex items-center gap-3">
+                  {form[f.key]
+                    ? <CheckCircle2 className="h-4 w-4 text-green-500 shrink-0" />
+                    : <XCircle     className="h-4 w-4 text-gray-300 shrink-0" />}
+                  <span className="text-sm text-gray-600">{f.label}</span>
+                  <span className="text-xs text-gray-400 ml-auto truncate max-w-xs">
+                    {form[f.key] || '—'}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )
+      })()}
 
       <form onSubmit={handleSave} className="space-y-6">
 

@@ -7,11 +7,15 @@ POST  /api/invoices              Create invoice atomically (invoice + line items
 PATCH /api/invoices/{id}/status  Update payment status (draft/issued/paid/overdue/cancelled)
 """
 
+import logging
+
 from fastapi import APIRouter, Query, HTTPException, Depends
 from pydantic import BaseModel
 from typing import Optional
 from app.services.supabase_client import get_supabase
-from app.dependencies.auth import get_current_org_id
+from app.dependencies.auth import get_current_org_id, get_current_user_id
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -26,6 +30,8 @@ class LineItemInput(BaseModel):
     unit_of_measure:     str
     weight_kg:           Optional[float] = None
     unit_price:          float
+    discount_pct:        float = 0
+    discount_amount:     float = 0
     subtotal:            float
     sst_applicable:      bool
     sst_rate:            float
@@ -47,6 +53,8 @@ class CreateInvoiceRequest(BaseModel):
     total_excl_tax:  float
     tax_amount:      float
     total_incl_tax:  float
+    currency_code:   Optional[str] = "MYR"
+    exchange_rate:   Optional[float] = 1.0
     lines:           list[LineItemInput]
 
 
@@ -101,92 +109,74 @@ def get_invoice(invoice_id: str, org_id: str = Depends(get_current_org_id)):
 
 
 @router.post("/")
-def create_invoice(
-    body:   CreateInvoiceRequest,
-    org_id: str = Depends(get_current_org_id),
+async def create_invoice(
+    body:    CreateInvoiceRequest,
+    org_id:  str = Depends(get_current_org_id),
+    user_id: str = Depends(get_current_user_id),
 ):
-    """Atomically create an invoice, its line items, and deduct stock via inventory logs."""
+    """Atomically create an invoice, its line items, and deduct stock via PostgreSQL function."""
     supabase = get_supabase()
 
-    # 1. Insert invoice record
-    inv_result = supabase.table("invoices").insert({
-        "org_id":         org_id,
+    # Build invoice dict for the RPC
+    invoice_dict = {
         "invoice_number":  body.invoice_number,
         "customer_id":     body.customer_id,
         "invoice_date":    body.invoice_date,
         "due_date":        body.due_date,
+        "subtotal":        float(body.subtotal),
+        "discount_amount": float(body.discount_amount),
+        "total_excl_tax":  float(body.total_excl_tax),
+        "tax_amount":      float(body.tax_amount),
+        "total_incl_tax":  float(body.total_incl_tax),
+        "currency_code":   body.currency_code or "MYR",
+        "exchange_rate":   float(body.exchange_rate or 1),
         "notes":           body.notes,
-        "subtotal":        body.subtotal,
-        "discount_amount": body.discount_amount,
-        "total_excl_tax":  body.total_excl_tax,
-        "tax_amount":      body.tax_amount,
-        "total_incl_tax":  body.total_incl_tax,
-        "lhdn_status":     "draft",
         "status":          "draft",
-    }).execute()
+    }
 
-    if not inv_result.data:
-        raise HTTPException(status_code=500, detail="Failed to create invoice record")
-
-    invoice_id = inv_result.data[0]["id"]
-
-    # 2. Insert all line items in one batch
-    line_rows = [
+    lines_list = [
         {
-            "org_id":               org_id,
-            "invoice_id":           invoice_id,
-            "batch_id":             line.batch_id,
-            "product_id":           line.product_id,
-            "description":          line.description,
-            "quantity":             line.quantity,
-            "unit_of_measure":      line.unit_of_measure,
-            "weight_kg":            line.weight_kg,
-            "unit_price":           line.unit_price,
-            "subtotal":             line.subtotal,
-            "sst_applicable":       line.sst_applicable,
-            "sst_rate":             line.sst_rate,
-            "sst_amount":           line.sst_amount,
-            "msic_code":            line.msic_code,
-            "classification_code":  line.classification_code,
-            "line_total":           line.line_total,
-            "sort_order":           line.sort_order,
+            "product_id":      line.product_id,
+            "batch_id":        line.batch_id or "",
+            "description":     line.description or "",
+            "quantity":        float(line.quantity),
+            "unit_price":      float(line.unit_price),
+            "discount_pct":    float(line.discount_pct),
+            "discount_amount": float(line.discount_amount),
+            "line_total_excl": float(line.subtotal),
+            "sst_applicable":  bool(line.sst_applicable),
+            "sst_rate":        float(line.sst_rate or 0),
+            "sst_amount":      float(line.sst_amount),
+            "line_total_incl": float(line.line_total),
         }
         for line in body.lines
     ]
-    supabase.table("invoice_line_items").insert(line_rows).execute()
 
-    # 3. For each batched line: log OUT movement + deduct stock_batches.current_qty
-    for line in body.lines:
-        if not line.batch_id:
-            continue
-
-        supabase.table("inventory_logs").insert({
-            "org_id":         org_id,
-            "batch_id":       line.batch_id,
-            "log_type":       "OUT",
-            "qty_change":     -line.quantity,
-            "weight_change":  -line.weight_kg if line.weight_kg else None,
-            "unit_price":     line.unit_price,
-            "reference_id":   invoice_id,
-            "reference_type": "invoice",
-            "reason":         f"Invoice {body.invoice_number}",
+    try:
+        result = supabase.rpc("create_invoice_atomic", {
+            "p_org_id":     org_id,
+            "p_created_by": user_id,
+            "p_invoice":    invoice_dict,
+            "p_lines":      lines_list,
         }).execute()
+    except Exception as e:
+        logger.exception("create_invoice_atomic RPC failed")
+        raise HTTPException(status_code=500, detail=str(e))
 
-        batch = (
-            supabase.table("stock_batches")
-            .select("current_qty")
-            .eq("id", line.batch_id)
-            .single()
-            .execute()
-        )
-        if batch.data:
-            new_qty = max(0.0, batch.data["current_qty"] - line.quantity)
-            update_payload: dict = {"current_qty": new_qty}
-            if new_qty == 0:
-                update_payload["status"] = "depleted"
-            supabase.table("stock_batches").update(update_payload).eq("id", line.batch_id).execute()
+    if not result.data:
+        raise HTTPException(status_code=500, detail="Invoice creation failed")
 
-    return {"id": invoice_id, "invoice_number": body.invoice_number}
+    invoice_id = result.data["invoice_id"]
+
+    # Fetch and return the created invoice
+    inv = (
+        supabase.table("invoices")
+        .select("id, invoice_number, status, lhdn_status")
+        .eq("id", invoice_id)
+        .single()
+        .execute()
+    )
+    return inv.data or {"id": invoice_id, "invoice_number": body.invoice_number}
 
 
 @router.patch("/{invoice_id}/status")

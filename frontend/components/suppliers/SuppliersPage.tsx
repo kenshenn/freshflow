@@ -1,11 +1,13 @@
 'use client'
 
 import { useState, useMemo } from 'react'
+import Link from 'next/link'
 import { toast } from 'sonner'
-import { Truck, Plus, Pencil, X, Check, Search, Loader2, ToggleLeft, ToggleRight } from 'lucide-react'
+import { Truck, Plus, Pencil, X, Check, Search, Loader2, ToggleLeft, ToggleRight, FileText } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
 import { cn } from '@/lib/utils'
 import type { Supplier } from '@/types/database'
+import PaginationBar from '@/components/ui/PaginationBar'
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
@@ -35,7 +37,17 @@ const MY_STATES = [
 
 // ── Component ──────────────────────────────────────────────────────────────
 
-export default function SuppliersPage({ initialSuppliers }: { initialSuppliers: Supplier[] }) {
+export default function SuppliersPage({
+  initialSuppliers,
+  page,
+  pageSize,
+  total,
+}: {
+  initialSuppliers: Supplier[]
+  page:     number
+  pageSize: number
+  total:    number
+}) {
   const supabase = createClient()
 
   const [suppliers, setSuppliers] = useState<Supplier[]>(initialSuppliers)
@@ -268,15 +280,25 @@ export default function SuppliersPage({ initialSuppliers }: { initialSuppliers: 
                     </button>
                   </td>
                   <td className="px-5 py-3.5 text-right">
-                    <button onClick={() => openEdit(s)} className="text-gray-400 hover:text-brand-600 transition-colors">
-                      <Pencil className="h-4 w-4" />
-                    </button>
+                    <div className="flex items-center justify-end gap-3">
+                      <Link
+                        href={`/suppliers/${s.id}`}
+                        className="text-gray-400 hover:text-brand-600 transition-colors"
+                        title="View purchase statement"
+                      >
+                        <FileText className="h-4 w-4" />
+                      </Link>
+                      <button onClick={() => openEdit(s)} className="text-gray-400 hover:text-brand-600 transition-colors">
+                        <Pencil className="h-4 w-4" />
+                      </button>
+                    </div>
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
+        <PaginationBar page={page} pageSize={pageSize} total={total} />
       </div>
     </div>
   )

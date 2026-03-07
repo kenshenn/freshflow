@@ -1,11 +1,14 @@
 'use client'
 
 import { useState, useMemo } from 'react'
+import Link from 'next/link'
 import { toast } from 'sonner'
-import { Users, Plus, Pencil, X, Check, Search, Loader2, ToggleLeft, ToggleRight } from 'lucide-react'
+import { Users, Plus, Pencil, X, Check, Search, Loader2, ToggleLeft, ToggleRight, FileText } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
 import { cn, formatCurrency } from '@/lib/utils'
 import type { Customer } from '@/types/database'
+import { useIsAdmin } from '@/hooks/useOrgRole'
+import PaginationBar from '@/components/ui/PaginationBar'
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
@@ -39,8 +42,19 @@ const MY_STATES = [
 
 // ── Component ──────────────────────────────────────────────────────────────
 
-export default function CustomersPage({ initialCustomers }: { initialCustomers: Customer[] }) {
-  const supabase = createClient()
+export default function CustomersPage({
+  initialCustomers,
+  page,
+  pageSize,
+  total,
+}: {
+  initialCustomers: Customer[]
+  page:     number
+  pageSize: number
+  total:    number
+}) {
+  const supabase  = createClient()
+  const isAdmin   = useIsAdmin()
 
   const [customers, setCustomers] = useState<Customer[]>(initialCustomers)
   const [search,    setSearch]    = useState('')
@@ -153,9 +167,11 @@ export default function CustomersPage({ initialCustomers }: { initialCustomers: 
             <p className="text-sm text-gray-500 mt-0.5">{customers.length} customers</p>
           </div>
         </div>
-        <button onClick={openCreate} className="btn-primary">
-          <Plus className="h-4 w-4" /> Add Customer
-        </button>
+        {isAdmin && (
+          <button onClick={openCreate} className="btn-primary">
+            <Plus className="h-4 w-4" /> Add Customer
+          </button>
+        )}
       </div>
 
       {/* Form */}
@@ -287,23 +303,41 @@ export default function CustomersPage({ initialCustomers }: { initialCustomers: 
                   <td className="px-4 py-3.5 text-right tabular-nums">{formatCurrency(c.credit_limit)}</td>
                   <td className="px-4 py-3.5 text-center text-xs text-gray-500">{c.payment_terms_days}d</td>
                   <td className="px-4 py-3.5 text-center">
-                    <button onClick={() => toggleActive(c)} className="text-gray-400 hover:text-gray-700 transition-colors">
-                      {c.is_active
-                        ? <ToggleRight className="h-5 w-5 text-brand-600" />
-                        : <ToggleLeft  className="h-5 w-5" />
-                      }
-                    </button>
+                    {isAdmin ? (
+                      <button onClick={() => toggleActive(c)} className="text-gray-400 hover:text-gray-700 transition-colors">
+                        {c.is_active
+                          ? <ToggleRight className="h-5 w-5 text-brand-600" />
+                          : <ToggleLeft  className="h-5 w-5" />
+                        }
+                      </button>
+                    ) : (
+                      <span className={cn('text-xs', c.is_active ? 'text-green-600' : 'text-gray-400')}>
+                        {c.is_active ? 'Active' : 'Inactive'}
+                      </span>
+                    )}
                   </td>
                   <td className="px-5 py-3.5 text-right">
-                    <button onClick={() => openEdit(c)} className="text-gray-400 hover:text-brand-600 transition-colors">
-                      <Pencil className="h-4 w-4" />
-                    </button>
+                    <div className="flex items-center justify-end gap-3">
+                      <Link
+                        href={`/customers/${c.id}`}
+                        className="text-gray-400 hover:text-brand-600 transition-colors"
+                        title="View statement"
+                      >
+                        <FileText className="h-4 w-4" />
+                      </Link>
+                      {isAdmin && (
+                        <button onClick={() => openEdit(c)} className="text-gray-400 hover:text-brand-600 transition-colors">
+                          <Pencil className="h-4 w-4" />
+                        </button>
+                      )}
+                    </div>
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
+        <PaginationBar page={page} pageSize={pageSize} total={total} />
       </div>
     </div>
   )
