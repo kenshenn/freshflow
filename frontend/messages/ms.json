@@ -1,0 +1,45 @@
+{
+  "nav": {
+    "dashboard": "Papan Pemuka",
+    "inventory": "Inventori",
+    "stocking": "Terima Barang",
+    "delivery_notes": "Nota Penghantaran",
+    "purchase_orders": "Pesanan Belian",
+    "invoices": "Invois",
+    "customers": "Pelanggan",
+    "suppliers": "Pembekal",
+    "products": "Produk",
+    "reports": "Laporan",
+    "settings": "Tetapan"
+  },
+  "stocking": {
+    "title": "Terima Barang",
+    "batch_number": "No. Batch / No. DO",
+    "product": "Produk",
+    "supplier": "Pembekal",
+    "warehouse": "Gudang",
+    "quantity": "Kuantiti",
+    "unit_cost": "Kos Seunit",
+    "stocking_date": "Tarikh Terima",
+    "expiry_date": "Tarikh Luput",
+    "notes": "Catatan",
+    "save": "Simpan Batch",
+    "saved": "Batch disimpan"
+  },
+  "inventory": {
+    "title": "Inventori",
+    "product": "Produk",
+    "batch": "Batch",
+    "quantity": "Kuantiti",
+    "expiry": "Tamat Tempoh",
+    "status": "Status",
+    "warehouse": "Gudang"
+  },
+  "common": {
+    "save": "Simpan",
+    "cancel": "Batal",
+    "loading": "Memuatkan...",
+    "no_data": "Tiada rekod dijumpai",
+    "search": "Cari..."
+  }
+}

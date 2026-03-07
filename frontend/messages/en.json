@@ -1,0 +1,45 @@
+{
+  "nav": {
+    "dashboard": "Dashboard",
+    "inventory": "Inventory",
+    "stocking": "Receive Goods",
+    "delivery_notes": "Delivery Notes",
+    "purchase_orders": "Purchase Orders",
+    "invoices": "Invoices",
+    "customers": "Customers",
+    "suppliers": "Suppliers",
+    "products": "Products",
+    "reports": "Reports",
+    "settings": "Settings"
+  },
+  "stocking": {
+    "title": "Receive Goods",
+    "batch_number": "Batch ID / DO Number",
+    "product": "Product",
+    "supplier": "Supplier",
+    "warehouse": "Warehouse",
+    "quantity": "Quantity",
+    "unit_cost": "Unit Cost",
+    "stocking_date": "Stocking Date",
+    "expiry_date": "Expiry Date",
+    "notes": "Notes",
+    "save": "Save Batch",
+    "saved": "Batch saved"
+  },
+  "inventory": {
+    "title": "Inventory",
+    "product": "Product",
+    "batch": "Batch",
+    "quantity": "Qty",
+    "expiry": "Expiry",
+    "status": "Status",
+    "warehouse": "Warehouse"
+  },
+  "common": {
+    "save": "Save",
+    "cancel": "Cancel",
+    "loading": "Loading...",
+    "no_data": "No records found",
+    "search": "Search..."
+  }
+}
