@@ -6,7 +6,7 @@ import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import { toast } from 'sonner'
-import { Loader2, Save, Boxes, Wand2, Package, RefreshCw } from 'lucide-react'
+import { Loader2, Save, Boxes, Wand2, Package, RefreshCw, AlertTriangle } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
 import { getAuthHeaders } from '@/lib/api'
 import { cn, formatDate, formatCurrency } from '@/lib/utils'
@@ -112,6 +112,27 @@ export default function StockingPage() {
 
   const selectedProduct = products.find(p => p.id === watchedProduct) ?? null
   const totalValue      = watchedQty && watchedCost ? watchedQty * watchedCost : null
+
+  const [avgBuyCost, setAvgBuyCost] = useState<number | null>(null)
+
+  useEffect(() => {
+    if (!watchedProduct) { setAvgBuyCost(null); return }
+    async function fetchAvg() {
+      const res = await fetch(
+        `${BACKEND_URL}/api/price-history?product_id=${watchedProduct}&price_type=buy&days=7`,
+        { headers: await getAuthHeaders() }
+      )
+      if (res.ok) {
+        const data = await res.json()
+        setAvgBuyCost(data.avg_buy_7d)
+      }
+    }
+    fetchAvg()
+  }, [watchedProduct]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const costAlert = avgBuyCost !== null && watchedCost
+    ? Number(watchedCost) > avgBuyCost * 1.15
+    : false
 
   const shelfDays =
     watchedStocking && watchedExpiry
@@ -531,6 +552,12 @@ export default function StockingPage() {
                   className="input-field"
                   placeholder="0.0000"
                 />
+                {costAlert && avgBuyCost && (
+                  <p className="text-xs text-amber-700 flex items-center gap-1 mt-1">
+                    <AlertTriangle className="h-3 w-3" />
+                    Cost is {Math.round(((Number(watchedCost) - avgBuyCost) / avgBuyCost) * 100)}% above the 7-day avg (RM {avgBuyCost.toFixed(4)})
+                  </p>
+                )}
               </div>
 
               {/* Running total */}
