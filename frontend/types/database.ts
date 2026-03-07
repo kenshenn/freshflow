@@ -1,7 +1,10 @@
 // Auto-generated types mirroring the Supabase PostgreSQL schema.
 // Run `npx supabase gen types typescript` to regenerate after schema changes.
 
-export type UnitOfMeasure = 'KG' | 'UNIT' | 'CRATE' | 'BOX' | 'BUNDLE'
+export type UnitOfMeasure    = 'KG' | 'UNIT' | 'CRATE' | 'BOX' | 'BUNDLE'
+export type DeliveryStatus    = 'draft' | 'dispatched' | 'delivered' | 'returned'
+export type NotificationType  = 'low_stock' | 'expiring_batch' | 'overdue_invoice'
+export type NotificationSeverity = 'info' | 'warning' | 'critical'
 export type WarehouseType  = 'cold_room' | 'dry_storage' | 'vehicle' | 'other'
 export type BatchStatus    = 'active' | 'depleted' | 'expired' | 'wasted' | 'quarantine'
 export type LogType        = 'IN' | 'OUT' | 'ADJUST' | 'WASTE' | 'RETURN' | 'TRANSFER'
@@ -36,12 +39,21 @@ export interface Supplier {
   created_at:       string
 }
 
+export interface ProductCategory {
+  id:         string
+  name:       string
+  color:      string
+  sort_order: number
+  created_at: string
+}
+
 export interface Product {
   id:                string
   sku:               string
   name:              string
   name_bm:           string | null
   category:          string | null
+  category_id:       string | null
   msic_code:         string
   unit_of_measure:   UnitOfMeasure
   is_sold_by_weight: boolean
@@ -129,6 +141,8 @@ export interface InvoiceLineItem {
   unit_of_measure:     UnitOfMeasure
   weight_kg:           number | null
   unit_price:          number
+  discount_pct:        number
+  discount_amount:     number
   subtotal:            number
   sst_applicable:      boolean
   sst_rate:            number
@@ -185,6 +199,7 @@ export interface FEFOStockRow {
   sku:               string
   product_name:      string
   unit_of_measure:   UnitOfMeasure
+  warehouse_id:      string | null
   warehouse_name:    string | null
   current_qty:       number
   current_weight:    number | null
@@ -302,6 +317,88 @@ export interface OrgMember {
   invited_by:  string | null
   joined_at:   string
   org?:        Organization
+}
+
+export interface DeliveryNoteLine {
+  id:               string
+  delivery_note_id: string
+  invoice_line_id:  string | null
+  product_id:       string
+  batch_id:         string | null
+  description:      string
+  quantity:         number
+  unit_of_measure:  string
+  sort_order:       number
+  product?: { name: string; sku: string; unit_of_measure: string }
+}
+
+export interface DeliveryNote {
+  id:             string
+  dn_number:      string
+  invoice_id:     string | null
+  customer_id:    string
+  warehouse_id:   string | null
+  delivery_date:  string
+  status:         DeliveryStatus
+  driver_name:    string | null
+  vehicle_number: string | null
+  notes:          string | null
+  created_at:     string
+  updated_at:     string
+  customer?:      { name: string; phone?: string | null; email?: string | null; billing_address?: string | null; billing_city?: string | null; billing_postcode?: string | null; billing_state?: string | null }
+  warehouse?:     { name: string }
+  invoice?:       { invoice_number: string } | null
+  lines?:         DeliveryNoteLine[]
+}
+
+export interface Notification {
+  id:         string
+  type:       NotificationType
+  severity:   NotificationSeverity
+  title:      string
+  message:    string | null
+  link:       string | null
+  is_read:    boolean
+  related_id: string | null
+  created_at: string
+}
+
+export type CreditNoteStatus = 'draft' | 'issued' | 'applied'
+
+export interface CreditNoteLine {
+  id:               string
+  credit_note_id:   string
+  original_line_id: string | null
+  product_id:       string
+  batch_id:         string | null
+  description:      string
+  quantity:         number
+  unit_price:       number
+  subtotal:         number
+  line_total:       number
+  return_to_stock:  boolean
+  product?:         { name: string; sku: string; unit_of_measure: string }
+}
+
+export interface CreditNote {
+  id:                  string
+  credit_note_number:  string
+  original_invoice_id: string
+  customer_id:         string
+  issue_date:          string
+  reason:              string
+  subtotal:            number
+  tax_amount:          number
+  total_amount:        number
+  status:              CreditNoteStatus
+  lhdn_status:         LHDNStatus
+  lhdn_uuid:           string | null
+  lhdn_uin:            string | null
+  created_at:          string
+  updated_at:          string
+  original_invoice?:   { invoice_number: string; lhdn_uuid?: string | null }
+  customer?:           { name: string }
+  lines?:              CreditNoteLine[]
 }
 
 export interface InventorySummaryRow {

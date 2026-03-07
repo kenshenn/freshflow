@@ -34,7 +34,7 @@ export default async function DeliveryNotePrintPage({
     .eq('id', id)
     .single()
 
-  if (!dn) notFound()
+  if (!dn) return notFound()
 
   const { data: org } = await supabase
     .from('organizations')

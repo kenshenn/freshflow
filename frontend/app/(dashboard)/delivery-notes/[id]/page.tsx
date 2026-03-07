@@ -165,9 +165,9 @@ export default function DeliveryNoteDetailPage({ params }: { params: Promise<{ i
           <p className="text-xs font-semibold text-gray-400 uppercase tracking-wider">Customer</p>
           <p className="font-semibold text-gray-900">{dn.customer?.name ?? '—'}</p>
           {dn.customer?.phone && <p className="text-xs text-gray-500">{dn.customer.phone}</p>}
-          {dn.customer?.address && (
+          {dn.customer?.billing_address && (
             <p className="text-xs text-gray-500 leading-relaxed">
-              {[dn.customer.address, dn.customer.city, dn.customer.postcode, dn.customer.state]
+              {[dn.customer.billing_address, dn.customer.billing_city, dn.customer.billing_postcode, dn.customer.billing_state]
                 .filter(Boolean).join(', ')}
             </p>
           )}
