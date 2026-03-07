@@ -1,24 +1,55 @@
 'use client'
 
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
+import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import QRCode from 'react-qr-code'
 import {
   ArrowLeft,
+  Copy,
   FileDown,
+  Printer,
   ReceiptText,
   User,
   CalendarDays,
   ShieldCheck,
   CheckCircle2,
   Loader2,
+  PlusCircle,
+  CreditCard,
+  FileMinus,
+  ClipboardCheck,
+  XCircle,
+  Truck,
+  MessageCircle,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import type { Invoice, InvoiceLineItem, LHDNStatus, InvoiceStatus } from '@/types/database'
 import InvoiceStatusBadge from './InvoiceStatusBadge'
 import LHDNSubmitButton from './LHDNSubmitButton'
+import PaymentModal from './PaymentModal'
+import CreditNoteModal from './CreditNoteModal'
 import { cn, formatCurrency, formatDate, formatDateTime } from '@/lib/utils'
 import { BACKEND_URL, getAuthHeaders } from '@/lib/api'
+import { useIsAdmin } from '@/hooks/useOrgRole'
+
+interface Payment {
+  id:               string
+  payment_date:     string
+  amount:           number
+  payment_method:   string
+  reference_number: string | null
+  notes:            string | null
+  created_at:       string
+}
+
+interface WAMessage {
+  id:            string
+  sent_at:       string
+  template_name: string
+  phone_to:      string
+  status:        string
+}
 
 /* LHDN MyInvois portal base URL for QR code verification */
 const LHDN_PORTAL = 'https://myinvois.hasil.gov.my'
@@ -31,16 +62,103 @@ interface Props {
 }
 
 export default function InvoiceDetail({ invoice }: Props) {
-  const [lhdnStatus,    setLhdnStatus]    = useState(invoice.lhdn_status)
-  const [paymentStatus, setPaymentStatus] = useState<InvoiceStatus>(invoice.status)
-  const [markingPaid,   setMarkingPaid]   = useState(false)
+  const router = useRouter()
+  const isAdmin = useIsAdmin()
+
+  const [lhdnStatus,       setLhdnStatus]       = useState(invoice.lhdn_status)
+  const [paymentStatus,    setPaymentStatus]     = useState<InvoiceStatus>(invoice.status)
+  const [markingPaid,        setMarkingPaid]         = useState(false)
+  const [cancelling,         setCancelling]          = useState(false)
+  const [payments,           setPayments]            = useState<Payment[]>([])
+  const [showPaymentModal,   setShowPaymentModal]    = useState(false)
+  const [showCreditModal,    setShowCreditModal]     = useState(false)
+  const [creditNotes,        setCreditNotes]         = useState<{ credit_note_number: string; total_amount: number; issue_date: string }[]>([])
+  const [linkedDNs,          setLinkedDNs]           = useState<{ id: string; dn_number: string; delivery_date: string; status: string }[]>([])
+  const [sendingWA,          setSendingWA]           = useState(false)
+  const [waMessages,         setWAMessages]          = useState<WAMessage[]>([])
+
+  // Load existing payments and credit notes on mount
+  useEffect(() => {
+    async function loadPayments() {
+      try {
+        const res = await fetch(`${BACKEND_URL}/api/payments?invoice_id=${invoice.id}`, {
+          headers: await getAuthHeaders(),
+        })
+        if (res.ok) {
+          const data = await res.json()
+          setPayments(Array.isArray(data) ? data : [])
+        }
+      } catch {
+        // silently fail — payments section is optional
+      }
+    }
+    async function loadCreditNotes() {
+      try {
+        const res = await fetch(`${BACKEND_URL}/api/credit-notes/?invoice_id=${invoice.id}`, {
+          headers: await getAuthHeaders(),
+        })
+        if (res.ok) {
+          const data = await res.json()
+          setCreditNotes(Array.isArray(data) ? data : [])
+        }
+      } catch { /* silent */ }
+    }
+    async function loadLinkedDNs() {
+      try {
+        const res = await fetch(`${BACKEND_URL}/api/delivery-notes/?invoice_id=${invoice.id}`, {
+          headers: await getAuthHeaders(),
+        })
+        if (res.ok) {
+          const data = await res.json()
+          setLinkedDNs(Array.isArray(data) ? data : [])
+        }
+      } catch { /* silent */ }
+    }
+    async function loadWAMessages() {
+      try {
+        const res = await fetch(`${BACKEND_URL}/api/whatsapp/messages?invoice_id=${invoice.id}`, {
+          headers: await getAuthHeaders(),
+        })
+        if (res.ok) {
+          const data = await res.json()
+          setWAMessages(Array.isArray(data) ? data : [])
+        }
+      } catch { /* silent */ }
+    }
+    loadPayments()
+    loadCreditNotes()
+    loadLinkedDNs()
+    loadWAMessages()
+  }, [invoice.id]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  async function handlePaymentRecorded() {
+    // Reload payments list
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/payments?invoice_id=${invoice.id}`, {
+        headers: await getAuthHeaders(),
+      })
+      if (res.ok) {
+        const data = await res.json()
+        setPayments(Array.isArray(data) ? data : [])
+        // Check if fully paid
+        const total = data.reduce((s: number, p: Payment) => s + Number(p.amount), 0)
+        if (total >= invoice.total_incl_tax) {
+          setPaymentStatus('paid')
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
 
   const currency  = invoice.currency_code ?? 'MYR'
   const lineItems = (invoice.line_items ?? []) as InvoiceLineItem[]
 
-  const canSubmit   = ['draft', 'rejected'].includes(lhdnStatus)
-  const isValidated = lhdnStatus === 'validated'
-  const canMarkPaid = !['paid', 'cancelled'].includes(paymentStatus)
+  const canSubmit      = ['draft', 'rejected'].includes(lhdnStatus)
+  const isValidated    = lhdnStatus === 'validated'
+  const canMarkPaid    = !['paid', 'cancelled'].includes(paymentStatus)
+  const canCreditNote  = ['issued', 'paid', 'overdue'].includes(paymentStatus)
+  const canCancelLHDN  = ['submitted', 'validated'].includes(lhdnStatus)
 
   async function handleMarkPaid() {
     setMarkingPaid(true)
@@ -57,6 +175,53 @@ export default function InvoiceDetail({ invoice }: Props) {
       toast.error('Could not update invoice status')
     } finally {
       setMarkingPaid(false)
+    }
+  }
+
+  async function handleCancelLHDN() {
+    const reason = window.prompt(
+      'Enter cancellation reason (LHDN allows cancellation within 72 hours of validation):'
+    )
+    if (!reason?.trim()) return
+    if (!window.confirm('Cancel this e-invoice on LHDN? This cannot be undone.')) return
+    setCancelling(true)
+    try {
+      const h   = await getAuthHeaders()
+      const res = await fetch(
+        `${BACKEND_URL}/api/lhdn/cancel/${invoice.id}?reason=${encodeURIComponent(reason)}`,
+        { method: 'POST', headers: h },
+      )
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.detail ?? 'Cancellation failed')
+      toast.success('Invoice cancelled on LHDN')
+      setLhdnStatus('cancelled' as LHDNStatus)
+      setPaymentStatus('cancelled')
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Cancellation failed')
+    } finally {
+      setCancelling(false)
+    }
+  }
+
+  async function handleSendWhatsApp() {
+    setSendingWA(true)
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/whatsapp/send-invoice/${invoice.id}`, {
+        method: 'POST',
+        headers: await getAuthHeaders(),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.detail ?? 'Send failed')
+      toast.success(`Sent to ${data.phone}`)
+      // Reload WA messages
+      const msgRes = await fetch(`${BACKEND_URL}/api/whatsapp/messages?invoice_id=${invoice.id}`, {
+        headers: await getAuthHeaders(),
+      })
+      if (msgRes.ok) setWAMessages(await msgRes.json())
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'WhatsApp send failed')
+    } finally {
+      setSendingWA(false)
     }
   }
 
@@ -101,13 +266,43 @@ export default function InvoiceDetail({ invoice }: Props) {
         <div className="flex items-center gap-2 flex-wrap shrink-0">
           <button
             type="button"
+            onClick={() => router.push(`/invoices/new?from=${invoice.id}`)}
+            className="btn-secondary"
+          >
+            <Copy className="h-4 w-4" />
+            Duplicate
+          </button>
+          <button
+            type="button"
             onClick={() => window.open(`/invoices/${invoice.id}/print`, '_blank')}
             className="btn-secondary"
           >
             <FileDown className="h-4 w-4" />
             Export PDF
           </button>
-          {canMarkPaid && (
+          <a
+            href={`/invoices/${invoice.id}/print`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="btn-secondary flex items-center gap-2"
+          >
+            <Printer className="h-4 w-4" />
+            Print
+          </a>
+          {invoice.customer?.phone && (
+            <button
+              type="button"
+              onClick={handleSendWhatsApp}
+              disabled={sendingWA}
+              className="btn-secondary text-green-700 border-green-300 hover:bg-green-50"
+            >
+              {sendingWA
+                ? <Loader2 className="h-4 w-4 animate-spin" />
+                : <MessageCircle className="h-4 w-4" />}
+              {sendingWA ? 'Sending…' : 'Send via WhatsApp'}
+            </button>
+          )}
+          {canMarkPaid && isAdmin && (
             <button
               type="button"
               onClick={handleMarkPaid}
@@ -120,11 +315,41 @@ export default function InvoiceDetail({ invoice }: Props) {
               Mark as Paid
             </button>
           )}
+          {canCreditNote && isAdmin && (
+            <button
+              type="button"
+              onClick={() => setShowCreditModal(true)}
+              className="btn-secondary text-amber-700 border-amber-300 hover:bg-amber-50"
+            >
+              <FileMinus className="h-4 w-4" />
+              Issue Credit Note
+            </button>
+          )}
+          <Link
+            href={`/delivery-notes/new?invoice_id=${invoice.id}`}
+            className="btn-secondary flex items-center gap-1.5 text-brand-700 border-brand-200 hover:bg-brand-50"
+          >
+            <ClipboardCheck className="h-4 w-4" />
+            Create Delivery Note
+          </Link>
           <LHDNSubmitButton
             invoiceId={invoice.id}
             disabled={!canSubmit}
             onStatusChange={s => setLhdnStatus(s as LHDNStatus)}
           />
+          {canCancelLHDN && isAdmin && (
+            <button
+              type="button"
+              onClick={handleCancelLHDN}
+              disabled={cancelling}
+              className="btn-secondary flex items-center gap-1.5 text-red-600 border-red-200 hover:bg-red-50"
+            >
+              {cancelling
+                ? <Loader2 className="h-4 w-4 animate-spin" />
+                : <XCircle className="h-4 w-4" />}
+              {cancelling ? 'Cancelling…' : 'Cancel LHDN'}
+            </button>
+          )}
         </div>
       </div>
 
@@ -145,7 +370,9 @@ export default function InvoiceDetail({ invoice }: Props) {
               <table className="min-w-full text-sm">
                 <thead className="bg-gray-50">
                   <tr>
-                    {['#', 'Description', 'Qty', 'UoM', 'Unit Price', 'SST%', 'SST Amt', 'Total'].map(h => (
+                    {['#', 'Description', 'Qty', 'UoM', 'Unit Price',
+                      ...(lineItems.some(l => (l.discount_pct ?? 0) > 0) ? ['Disc %'] : []),
+                      'SST%', 'SST Amt', 'Total'].map(h => (
                       <th
                         key={h}
                         className="px-3 py-2.5 text-left text-xs font-medium text-gray-500 uppercase whitespace-nowrap"
@@ -179,6 +406,11 @@ export default function InvoiceDetail({ invoice }: Props) {
                         <td className="px-3 py-2.5 text-right tabular-nums">
                           {formatCurrency(item.unit_price, currency)}
                         </td>
+                        {lineItems.some(l => (l.discount_pct ?? 0) > 0) && (
+                          <td className="px-3 py-2.5 text-right tabular-nums text-green-700">
+                            {(item.discount_pct ?? 0) > 0 ? `${item.discount_pct}%` : '—'}
+                          </td>
+                        )}
                         <td className="px-3 py-2.5 text-right tabular-nums">
                           {item.sst_applicable ? `${item.sst_rate}%` : '—'}
                         </td>
@@ -225,6 +457,75 @@ export default function InvoiceDetail({ invoice }: Props) {
               <p className="text-sm text-gray-700 whitespace-pre-line">{invoice.notes}</p>
             </div>
           )}
+
+          {/* Payments card */}
+          <div className="card p-4">
+            <div className="flex items-center justify-between mb-3">
+              <div className="flex items-center gap-2">
+                <CreditCard className="h-4 w-4 text-gray-400" />
+                <p className="text-xs font-semibold text-gray-400 uppercase tracking-wide">Payments</p>
+              </div>
+              {!['paid', 'cancelled'].includes(paymentStatus) && (
+                <button
+                  type="button"
+                  onClick={() => setShowPaymentModal(true)}
+                  className="flex items-center gap-1 text-xs text-brand-600 hover:text-brand-700 font-medium"
+                >
+                  <PlusCircle className="h-3.5 w-3.5" />
+                  Record Payment
+                </button>
+              )}
+            </div>
+
+            {payments.length === 0 ? (
+              <p className="text-sm text-gray-400 py-2">No payments recorded yet.</p>
+            ) : (
+              <div className="space-y-2">
+                {payments.map(p => (
+                  <div key={p.id} className="flex items-center justify-between text-sm">
+                    <div>
+                      <span className="font-medium text-gray-800">{formatDate(p.payment_date)}</span>
+                      <span className={cn(
+                        'ml-2 badge text-xs',
+                        p.payment_method === 'cash'          && 'bg-green-100 text-green-700',
+                        p.payment_method === 'bank_transfer' && 'bg-blue-100 text-blue-700',
+                        p.payment_method === 'cheque'        && 'bg-amber-100 text-amber-700',
+                        p.payment_method === 'e_wallet'      && 'bg-purple-100 text-purple-700',
+                        p.payment_method === 'other'         && 'bg-gray-100 text-gray-600',
+                      )}>
+                        {p.payment_method.replace('_', ' ')}
+                      </span>
+                      {p.reference_number && (
+                        <span className="ml-2 text-xs text-gray-400 font-mono">{p.reference_number}</span>
+                      )}
+                    </div>
+                    <span className="tabular-nums font-semibold text-gray-900">
+                      {formatCurrency(p.amount, invoice.currency_code ?? 'MYR')}
+                    </span>
+                  </div>
+                ))}
+
+                {/* Outstanding */}
+                {(() => {
+                  const paid = payments.reduce((s, p) => s + Number(p.amount), 0)
+                  const outstanding = invoice.total_incl_tax - paid
+                  return outstanding > 0.005 ? (
+                    <div className="border-t border-gray-100 pt-2 flex justify-between text-sm font-medium">
+                      <span className="text-amber-700">Outstanding</span>
+                      <span className="tabular-nums text-amber-700">
+                        {formatCurrency(outstanding, invoice.currency_code ?? 'MYR')}
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="border-t border-gray-100 pt-2 flex items-center gap-1 text-sm text-green-700">
+                      <CheckCircle2 className="h-4 w-4" />
+                      Fully paid
+                    </div>
+                  )
+                })()}
+              </div>
+            )}
+          </div>
         </div>
 
         {/* ── Sidebar ────────────────────────────────────────────── */}
@@ -360,6 +661,120 @@ export default function InvoiceDetail({ invoice }: Props) {
 
         </div>
       </div>
+
+      {/* Credit Notes section (shown if any exist) */}
+      {creditNotes.length > 0 && (
+        <div className="card p-4">
+          <div className="flex items-center gap-2 mb-3">
+            <FileMinus className="h-4 w-4 text-amber-500" />
+            <p className="text-xs font-semibold text-gray-400 uppercase tracking-wide">Credit Notes</p>
+          </div>
+          <div className="space-y-2">
+            {creditNotes.map(cn => (
+              <div key={cn.credit_note_number} className="flex items-center justify-between text-sm">
+                <span className="font-mono font-medium text-gray-800">{cn.credit_note_number}</span>
+                <div className="flex items-center gap-3">
+                  <span className="text-xs text-gray-400">{cn.issue_date}</span>
+                  <span className="tabular-nums text-amber-700 font-medium">
+                    ({formatCurrency(cn.total_amount, invoice.currency_code ?? 'MYR')})
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Linked Delivery Notes */}
+      {linkedDNs.length > 0 && (
+        <div className="card p-4">
+          <div className="flex items-center gap-2 mb-3">
+            <Truck className="h-4 w-4 text-brand-500" />
+            <p className="text-xs font-semibold text-gray-400 uppercase tracking-wide">Delivery Notes</p>
+          </div>
+          <div className="space-y-2">
+            {linkedDNs.map(dn => (
+              <div key={dn.id} className="flex items-center justify-between text-sm">
+                <Link href={`/delivery-notes/${dn.id}`} className="font-mono font-medium text-brand-700 hover:underline">
+                  {dn.dn_number}
+                </Link>
+                <div className="flex items-center gap-3">
+                  <span className="text-xs text-gray-400">{dn.delivery_date}</span>
+                  <span className={cn('badge text-xs',
+                    dn.status === 'delivered'  && 'text-green-700 bg-green-100',
+                    dn.status === 'dispatched' && 'text-blue-700 bg-blue-100',
+                    dn.status === 'returned'   && 'text-red-700 bg-red-100',
+                    dn.status === 'draft'      && 'text-gray-600 bg-gray-100',
+                  )}>
+                    {dn.status}
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* WhatsApp Message History */}
+      {waMessages.length > 0 && (
+        <div className="card p-4">
+          <div className="flex items-center gap-2 mb-3">
+            <MessageCircle className="h-4 w-4 text-green-500" />
+            <p className="text-xs font-semibold text-gray-400 uppercase tracking-wide">WhatsApp History</p>
+          </div>
+          <div className="space-y-2">
+            {waMessages.map(msg => (
+              <div key={msg.id} className="flex items-center justify-between text-sm">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs text-gray-400">{new Date(msg.sent_at).toLocaleString()}</span>
+                  <span className="badge text-xs bg-green-50 text-green-700 font-mono">{msg.template_name}</span>
+                  <span className="text-xs text-gray-500">{msg.phone_to}</span>
+                </div>
+                <span className={cn(
+                  'badge text-xs',
+                  msg.status === 'delivered' && 'bg-green-100 text-green-700',
+                  msg.status === 'read'      && 'bg-blue-100 text-blue-700',
+                  msg.status === 'sent'      && 'bg-gray-100 text-gray-600',
+                  msg.status === 'failed'    && 'bg-red-100 text-red-700',
+                )}>
+                  {msg.status}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Payment Modal */}
+      {showPaymentModal && (
+        <PaymentModal
+          invoiceId={invoice.id}
+          outstandingAmount={Math.max(
+            0,
+            invoice.total_incl_tax - payments.reduce((s, p) => s + Number(p.amount), 0),
+          )}
+          onPaymentRecorded={handlePaymentRecorded}
+          onClose={() => setShowPaymentModal(false)}
+        />
+      )}
+
+      {/* Credit Note Modal */}
+      {showCreditModal && (
+        <CreditNoteModal
+          invoiceId={invoice.id}
+          invoiceNumber={invoice.invoice_number}
+          lineItems={lineItems}
+          currency={currency}
+          onClose={() => setShowCreditModal(false)}
+          onCreated={(cnNumber) => {
+            setShowCreditModal(false)
+            setCreditNotes(prev => [
+              { credit_note_number: cnNumber, total_amount: 0, issue_date: new Date().toISOString().split('T')[0] },
+              ...prev,
+            ])
+          }}
+        />
+      )}
     </div>
   )
 }
