@@ -294,7 +294,9 @@ SELECT
     p.id               AS product_id,
     p.sku,
     p.name             AS product_name,
+    p.name_bm          AS product_name_bm,
     p.unit_of_measure,
+    w.id               AS warehouse_id,
     w.name             AS warehouse_name,
     sb.current_qty,
     sb.current_weight,
@@ -340,6 +342,7 @@ SELECT
     p.id               AS product_id,
     p.sku,
     p.name,
+    p.name_bm,
     p.category,
     p.unit_of_measure,
     p.min_stock_alert,
@@ -350,4 +353,4 @@ SELECT
 FROM products p
 LEFT JOIN stock_batches sb ON p.id = sb.product_id AND sb.status = 'active'
 WHERE p.is_active = TRUE
-GROUP BY p.org_id, p.id, p.sku, p.name, p.category, p.unit_of_measure, p.min_stock_alert;
+GROUP BY p.org_id, p.id, p.sku, p.name, p.name_bm, p.category, p.unit_of_measure, p.min_stock_alert;

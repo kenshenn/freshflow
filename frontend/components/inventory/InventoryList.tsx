@@ -1,9 +1,22 @@
 'use client'
 
-import { useState, useMemo } from 'react'
-import { Search, PackageSearch, AlertTriangle, Boxes, Clock } from 'lucide-react'
+import { useState, useMemo, useEffect } from 'react'
+import { Search, PackageSearch, AlertTriangle, Boxes, Clock, FileDown } from 'lucide-react'
 import type { InventorySummaryRow, FEFOStockRow, FreshnessStatus } from '@/types/database'
 import { cn, formatDate } from '@/lib/utils'
+import { downloadCSV, today } from '@/lib/export'
+import { useRouter } from 'next/navigation'
+import { createClient } from '@/lib/supabase/client'
+import TransferModal from './TransferModal'
+import AdjustmentModal from './AdjustmentModal'
+
+function getProductName(product: { name: string; name_bm?: string | null }): string {
+  if (typeof document !== 'undefined') {
+    const locale = document.cookie.split(';').find(c => c.trim().startsWith('locale='))?.split('=')?.[1]
+    if (locale === 'ms' && product.name_bm) return product.name_bm
+  }
+  return product.name
+}
 
 // ── Freshness helpers ─────────────────────────────────────────────────────
 
@@ -59,11 +72,11 @@ type Tab = 'summary' | 'fefo'
 
 const FRESHNESS_FILTER_OPTIONS: Array<{ value: string; label: string }> = [
   { value: '',          label: 'All freshness'  },
-  { value: 'critical',  label: '🔴 Critical'    },
-  { value: 'warning',   label: '🟡 Expiring'    },
-  { value: 'good',      label: '🟢 Fresh'       },
-  { value: 'expired',   label: '⚫ Expired'     },
-  { value: 'no_expiry', label: '⚪ No Expiry'   },
+  { value: 'critical',  label: 'Critical (≤3d)' },
+  { value: 'warning',   label: 'Expiring (≤7d)' },
+  { value: 'good',      label: 'Fresh'          },
+  { value: 'expired',   label: 'Expired'        },
+  { value: 'no_expiry', label: 'No Expiry'      },
 ]
 
 // ════════════════════════════════════════════════════════════════════════
@@ -76,6 +89,35 @@ export default function InventoryList({ summary, batches }: Props) {
   const [categoryFilter,  setCategoryFilter]  = useState('')
   const [warehouseFilter, setWarehouseFilter] = useState('')
   const [lowStockOnly,    setLowStockOnly]    = useState(false)
+  const [showTransfer,    setShowTransfer]    = useState(false)
+  const [transferBatch,   setTransferBatch]   = useState<FEFOStockRow | null>(null)
+  const [showAdjust,      setShowAdjust]      = useState(false)
+  const [adjustBatch,     setAdjustBatch]     = useState<FEFOStockRow | null>(null)
+
+  const router   = useRouter()
+  const supabase = createClient()
+  const [orgId, setOrgId] = useState<string | null>(null)
+
+  useEffect(() => {
+    supabase.rpc('get_my_org_id').then(({ data }) => setOrgId(data))
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
+  async function markWasted(batch: { id: string; batch_number: string; current_qty: number }) {
+    if (!orgId) return
+    if (!window.confirm(`Mark batch ${batch.batch_number} as wasted? This cannot be undone.`)) return
+    await supabase.from('stock_batches').update({ status: 'wasted', current_qty: 0 }).eq('id', batch.id)
+    await supabase.from('inventory_logs').insert({
+      batch_id: batch.id, org_id: orgId, log_type: 'WASTE',
+      qty_change: -batch.current_qty, reason: 'Marked wasted by user',
+    })
+    router.refresh()
+  }
+
+  async function markQuarantine(batch: { id: string; batch_number: string }) {
+    if (!window.confirm(`Move batch ${batch.batch_number} to quarantine?`)) return
+    await supabase.from('stock_batches').update({ status: 'quarantine' }).eq('id', batch.id)
+    router.refresh()
+  }
 
   // ── Derived KPI values ──────────────────────────────────────────────
   const kpis = useMemo(() => {
@@ -129,6 +171,24 @@ export default function InventoryList({ summary, batches }: Props) {
     })
   }, [batches, search, freshnessFilter, warehouseFilter])
 
+  // ── CSV export ─────────────────────────────────────────────────────
+  function exportCSV() {
+    if (tab === 'summary') {
+      downloadCSV(`inventory-summary-${today()}.csv`,
+        ['Product', 'SKU', 'Category', 'Qty', 'UoM', 'Active Batches', 'Nearest Expiry', 'Min Alert'],
+        filteredSummary.map(r => [r.name, r.sku, r.category ?? '', r.total_qty, r.unit_of_measure,
+          r.active_batches, r.nearest_expiry ?? '', r.min_stock_alert]),
+      )
+    } else {
+      downloadCSV(`inventory-batches-${today()}.csv`,
+        ['Batch #', 'SKU', 'Product', 'Warehouse', 'Qty', 'UoM', 'Stocked', 'Expiry', 'Days Left', 'Status'],
+        filteredBatches.map(b => [b.batch_number, b.sku, b.product_name, b.warehouse_name ?? '',
+          b.current_qty, b.unit_of_measure, b.stocking_date, b.expiry_date ?? '',
+          b.days_until_expiry ?? '', b.status]),
+      )
+    }
+  }
+
   // ── Reset tab-specific filters on tab switch ──────────────────────
   function switchTab(t: Tab) {
     setTab(t)
@@ -140,6 +200,7 @@ export default function InventoryList({ summary, batches }: Props) {
   }
 
   return (
+    <>
     <div className="space-y-6">
 
       {/* ── Page header ── */}
@@ -153,6 +214,10 @@ export default function InventoryList({ summary, batches }: Props) {
             {kpis.products} products · {kpis.totalBatches} active batches
           </p>
         </div>
+        <button type="button" onClick={exportCSV} className="btn-secondary ml-auto">
+          <FileDown className="h-4 w-4" />
+          Export CSV
+        </button>
       </div>
 
       {/* ── KPI cards ── */}
@@ -282,6 +347,7 @@ export default function InventoryList({ summary, batches }: Props) {
         <div className="card overflow-hidden">
           <div className="overflow-x-auto">
             <table className="min-w-full divide-y divide-gray-200">
+              <caption className="sr-only">Product inventory summary</caption>
               <thead className="bg-gray-50">
                 <tr>
                   {['Product', 'Category', 'Qty', 'Weight (KG)', 'Batches', 'Min Alert', 'Nearest Expiry', 'Freshness'].map(h => (
@@ -320,7 +386,7 @@ export default function InventoryList({ summary, batches }: Props) {
                             </span>
                           )}
                           <div>
-                            <p className="text-sm font-medium text-gray-900">{row.name}</p>
+                            <p className="text-sm font-medium text-gray-900">{getProductName(row)}</p>
                             <p className="text-xs text-gray-400 font-mono">{row.sku}</p>
                           </div>
                         </div>
@@ -386,9 +452,10 @@ export default function InventoryList({ summary, batches }: Props) {
         <div className="card overflow-hidden">
           <div className="overflow-x-auto">
             <table className="min-w-full divide-y divide-gray-200">
+              <caption className="sr-only">FEFO batch stock ordered by nearest expiry</caption>
               <thead className="bg-gray-50">
                 <tr>
-                  {['', 'Batch #', 'Product', 'Warehouse', 'Qty', 'Weight', 'Stocked', 'Expiry', 'Days Left', 'Status'].map((h, i) => (
+                  {['', 'Batch #', 'Product', 'Warehouse', 'Qty', 'Weight', 'Stocked', 'Expiry', 'Days Left', 'Status', 'Actions'].map((h, i) => (
                     <th
                       key={i}
                       className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wide whitespace-nowrap"
@@ -401,7 +468,7 @@ export default function InventoryList({ summary, batches }: Props) {
               <tbody className="divide-y divide-gray-100 bg-white">
                 {filteredBatches.length === 0 ? (
                   <tr>
-                    <td colSpan={10} className="px-4 py-14 text-center text-sm text-gray-400">
+                    <td colSpan={11} className="px-4 py-14 text-center text-sm text-gray-400">
                       No batches match your filters.
                     </td>
                   </tr>
@@ -440,7 +507,7 @@ export default function InventoryList({ summary, batches }: Props) {
 
                       {/* Product */}
                       <td className="px-4 py-3 text-sm text-gray-900">
-                        {b.product_name}
+                        {getProductName({ name: b.product_name, name_bm: b.product_name_bm })}
                       </td>
 
                       {/* Warehouse */}
@@ -500,6 +567,42 @@ export default function InventoryList({ summary, batches }: Props) {
                         </span>
                       </td>
 
+                      {/* Actions */}
+                      <td className="px-4 py-3">
+                        {b.status === 'active' && (
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <button
+                              type="button"
+                              onClick={() => markWasted({ id: b.batch_id, batch_number: b.batch_number, current_qty: b.current_qty })}
+                              className="btn-secondary py-0.5 px-2 text-xs text-red-600"
+                            >
+                              Waste
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => markQuarantine({ id: b.batch_id, batch_number: b.batch_number })}
+                              className="btn-secondary py-0.5 px-2 text-xs text-amber-600"
+                            >
+                              Quarantine
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => { setTransferBatch(b); setShowTransfer(true) }}
+                              className="btn-secondary py-0.5 px-2 text-xs text-brand-600"
+                            >
+                              Transfer
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => { setAdjustBatch(b); setShowAdjust(true) }}
+                              className="btn-secondary py-0.5 px-2 text-xs text-gray-600"
+                            >
+                              Adjust
+                            </button>
+                          </div>
+                        )}
+                      </td>
+
                     </tr>
                   )
                 })}
@@ -519,6 +622,36 @@ export default function InventoryList({ summary, batches }: Props) {
       )}
 
     </div>
+
+    {showTransfer && transferBatch && (
+      <TransferModal
+        batch={{
+          id:              transferBatch.batch_id,
+          batch_number:    transferBatch.batch_number,
+          product_name:    transferBatch.product_name,
+          current_qty:     transferBatch.current_qty,
+          unit_of_measure: transferBatch.unit_of_measure,
+          warehouse_id:    transferBatch.warehouse_id,
+        }}
+        onClose={() => { setShowTransfer(false); setTransferBatch(null) }}
+        onTransferred={() => router.refresh()}
+      />
+    )}
+
+    {showAdjust && adjustBatch && (
+      <AdjustmentModal
+        batch={{
+          id:              adjustBatch.batch_id,
+          batch_number:    adjustBatch.batch_number,
+          product_name:    adjustBatch.product_name,
+          current_qty:     adjustBatch.current_qty,
+          unit_of_measure: adjustBatch.unit_of_measure,
+        }}
+        onClose={() => { setShowAdjust(false); setAdjustBatch(null) }}
+        onAdjusted={() => router.refresh()}
+      />
+    )}
+    </>
   )
 }
 

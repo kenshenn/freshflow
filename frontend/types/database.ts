@@ -198,6 +198,7 @@ export interface FEFOStockRow {
   product_id:        string
   sku:               string
   product_name:      string
+  product_name_bm:   string | null
   unit_of_measure:   UnitOfMeasure
   warehouse_id:      string | null
   warehouse_name:    string | null
@@ -405,6 +406,7 @@ export interface InventorySummaryRow {
   product_id:      string
   sku:             string
   name:            string
+  name_bm:         string | null
   category:        string | null
   unit_of_measure: UnitOfMeasure
   min_stock_alert: number
